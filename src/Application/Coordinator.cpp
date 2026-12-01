@@ -15,7 +15,6 @@
 #include <Speech/SpeechModelPack.h>
 #include <Speech/SpeechSession.h>
 #include <WindowManagement/WindowEnumerator.h>
-#include <WindowManagement/WindowPlacement.h>
 
 #include "OutputFile.h"
 
@@ -30,19 +29,11 @@ using encoder::IVideoWriter;
 using encoder::PresetParams;
 using encoder::VideoConverter;
 using encoder::WriterBackend;
-using window::SavedPlacement;
-using window::WindowPlacementManager;
 
 namespace {
 
 constexpr auto kQueueCapacity = std::size_t{8};
 constexpr auto kStopWait = std::chrono::milliseconds(10'000);
-// A long recording's teardown is bounded by the writer's own deadlines
-// (EOF->child exit for video and audio, then the -c copy remux), which can
-// exceed the 10 s stop bound for multi-hour files: a 1 h 51 min recording
-// measured 16.5 s. Once the worker is in Stopping it is finalizing, not
-// wedged, so give it this grace instead of reporting a false failure; the
-// writer deadlines still cap the phase.
 constexpr auto kFinalizeStopWait = std::chrono::milliseconds(180'000);
 // First-time install of the UMDF driver (PnP configure + WUDFHost cold
 // start) measurably exceeds 5 s, so the display wait must budget for it.
@@ -73,9 +64,9 @@ std::int64_t Monotonic100Ns(const IClock& clock) {
 Coordinator::Coordinator(std::shared_ptr<IClock> clock) : clock_(std::move(clock)) {
     microphoneMuteState_ = std::make_shared<encoder::MicrophoneMuteState>();
     state_ = AppState::Initializing;
-    // Startup checks that can fail (OS version, driver package) run through
-    // EnsureVirtualDisplay()/Start() and report typed errors; the machine is
-    // considered Ready to attempt a session once constructed.
+    // Startup checks that can fail (OS version, encoder) run through Start()
+    // and report typed errors; the machine is considered Ready to attempt a
+    // session once constructed.
     state_ = AppState::Ready;
 }
 
@@ -147,7 +138,6 @@ Result<void> Coordinator::Start(const StartRecordingRequest& request) {
         microphoneMuteState_->system.store(false, std::memory_order_relaxed);
     }
     microphoneCaptured_.store(false, std::memory_order_relaxed);
-    displayLost_ = false;
     targetLost_ = false;
     lastOutputTimestamp_ = -1;
     lastFps_.store(0.0);
@@ -352,11 +342,6 @@ void Coordinator::AbandonSessionResources() noexcept {
 
     // NFR-013: restore the target window from this thread — the wedged
     // worker will never reach its own restore step.
-    if (savedPlacement_ != nullptr) {
-        (void)WindowPlacementManager().Restore(*savedPlacement_);
-        savedPlacement_.reset();
-    }
-    topologyWatcher_.Stop();
 
     // Deliberate leak of the wedged pipeline (bounded set of objects): the
     // abandoned worker may be blocked inside any of these objects' calls;
@@ -373,23 +358,6 @@ void Coordinator::AbandonSessionResources() noexcept {
     (void)speech_.release();
     log::Error("Coordinator", "SESSION_ABANDONED", correlationId_,
                L"Session resources abandoned to contain a wedged worker (NFR-014).");
-}
-
-Result<display::MonitorDescriptor> Coordinator::EnsureVirtualDisplay() {
-    // FR-013/FR-014: locate by stable identity; must be in the extended
-    // desktop before recording.
-    return softwareDevice_.EnsureDisplayAvailable(kPreparingDisplayWait);
-}
-
-Result<void> Coordinator::DisableVirtualDisplay() {
-    {
-        std::lock_guard<std::mutex> lock(stateMutex_);
-        if (!IsCommandAllowed(state_, Command::DisableDisplay)) {
-            return StateError("DisableVirtualDisplay");
-        }
-    }
-    softwareDevice_.ReleaseDisplay();
-    return Result<void>{};
 }
 
 Result<void> Coordinator::Reset() {
@@ -498,23 +466,17 @@ void Coordinator::ReleaseRecordingMutex() {
 
 bool Coordinator::PrepareSession(const StartRecordingRequest& request) {
     // Rollback order on failure (T080): capture -> window -> writer -> display.
+    if (request.targetWindow == nullptr) {
+        PublishError(Error(ErrorCode::TargetInvalid, L"Select a window to record.",
+                           L"StartRecordingRequest::targetWindow is null"));
+        return false;
+    }
     const PresetParams preset = GetPresetParams(request.preset);
     auto stopNow = [this] { return stopRequested_.load(); };
 
     // 1. Target surface. Window targets record driverless: the window is
     // parked off-screen and captured directly, with no virtual display and no
-    // display driver. Only the display-only dev CLI (--dev-record) still
-    // brings up the virtual display.
-    const bool windowTarget = request.targetWindow != nullptr;
-    display::MonitorDescriptor monitor{};
-    if (!windowTarget) {
-        auto monitorResult = EnsureVirtualDisplay();
-        if (!monitorResult || stopNow()) {
-            if (!monitorResult) PublishError(monitorResult.TakeError());
-            return false;
-        }
-        monitor = monitorResult.Value();
-    }
+    // display driver.
 
     // 2. Output validation and naming (FR-052, FR-053, FR-059).
     const std::uintmax_t requiredBytes =
@@ -606,24 +568,9 @@ bool Coordinator::PrepareSession(const StartRecordingRequest& request) {
     }
 
     // 5. Target placement. Window targets are captured IN PLACE: moving the
-    // target (park or virtual display) made occluded apps stop rendering and
-    // the capture record a blank surface. Capture keeps working when other
-    // windows cover the target; only minimizing it freezes the frames.
-    // The display-only dev path still moves the target onto the virtual
-    // display (FR-023..FR-025).
-
-    // 5b. Track new windows of the target process and relocate them onto the
-    // virtual display (FR-029 / T100). Display-only dev mode skips this, and
-    // window capture cannot include owned popups (they are separate windows),
-    // so parked sessions skip it too.
-    if (request.targetWindow != nullptr && !windowTarget) {
-        auto tracking = popupTracker_.Start(request.targetWindow, monitor.workRect);
-        if (!tracking) {
-            // Non-fatal (SHOULD requirement): log and continue recording.
-            log::Warning("Coordinator", "POPUP_TRACKING_UNAVAILABLE", correlationId_,
-                         tracking.TakeError().technicalMessage);
-        }
-    }
+    // target made occluded apps stop rendering and the capture record a blank
+    // surface. Capture keeps working when other windows cover the target;
+    // only minimizing it freezes the frames.
 
     // 6. Frame queue (capture starts in step 8, after the encoder is ready).
     queue_ = std::make_unique<BoundedFrameQueue>(kQueueCapacity);
@@ -637,10 +584,6 @@ bool Coordinator::PrepareSession(const StartRecordingRequest& request) {
     auto converterResult = VideoConverter::Create(*device_, preset.width, preset.height);
     if (!converterResult) {
         Error e = RollbackError(converterResult.TakeError(), "converter create");
-        if (savedPlacement_ != nullptr) {
-            (void)WindowPlacementManager().Restore(*savedPlacement_);
-            savedPlacement_.reset();
-        }
         PublishError(e);
         return false;
     }
@@ -681,10 +624,6 @@ bool Coordinator::PrepareSession(const StartRecordingRequest& request) {
         // polled stopRequested_ and aborted; do not surface it as an error.
         if (stopNow()) return false;
         Error e = RollbackError(writerResult.TakeError(), "writer create");
-        if (savedPlacement_ != nullptr) {
-            (void)WindowPlacementManager().Restore(*savedPlacement_);
-            savedPlacement_.reset();
-        }
         PublishError(e);
         return false;
     }
@@ -697,42 +636,31 @@ bool Coordinator::PrepareSession(const StartRecordingRequest& request) {
     // flowing (observed on CONSOLE sessions too, build 26200), which neither
     // the freeze repair nor anything downstream can detect. GDI PrintWindow
     // captures composed content in place and was verified end-to-end with
-    // real content. VSR_CAPTURE_BACKEND=wgc opts back in; monitor targets
-    // (dev CLI) keep WGC.
+    // real content. VSR_CAPTURE_BACKEND=wgc opts back in.
     wchar_t captureBackend[8] = {};
     const bool forceWgc =
         GetEnvironmentVariableW(L"VSR_CAPTURE_BACKEND", captureBackend, 8) > 0 &&
         _wcsicmp(captureBackend, L"wgc") == 0;
-    const bool useGdiForWindow = windowTarget && !forceWgc;
-    usingWgcWindowCapture_ = windowTarget && !useGdiForWindow;
+    const bool useGdiForWindow = !forceWgc;
+    usingWgcWindowCapture_ = !useGdiForWindow;
     using SessionResult = Result<std::unique_ptr<capture::ICaptureSession>>;
     SessionResult sessionResult = SessionResult{Error{ErrorCode::CaptureInitFailed,
                                                       L"", L"capture session not started"}};
-    if (windowTarget) {
-        if (useGdiForWindow) {
-            auto gdi = capture::GdiCaptureSession::Start(*device_, request.targetWindow,
-                                                         preset.fps, *queue_, *clock_);
-            if (gdi) {
-                sessionResult = SessionResult{std::move(gdi.Value())};
-            } else {
-                sessionResult = SessionResult{gdi.TakeError()};
-            }
+    if (useGdiForWindow) {
+        auto gdi = capture::GdiCaptureSession::Start(*device_, request.targetWindow,
+                                                     preset.fps, *queue_, *clock_);
+        if (gdi) {
+            sessionResult = SessionResult{std::move(gdi.Value())};
         } else {
-            auto wgc = capture::CaptureSession::Start(*device_, request.targetWindow,
-                                                      *queue_, *clock_);
-            if (wgc) {
-                sessionResult = SessionResult{std::move(wgc.Value())};
-            } else {
-                sessionResult = SessionResult{wgc.TakeError()};
-            }
+            sessionResult = SessionResult{gdi.TakeError()};
         }
     } else {
-        auto disp = capture::CaptureSession::Start(*device_, monitor.handle, *queue_,
-                                                   *clock_);
-        if (disp) {
-            sessionResult = SessionResult{std::move(disp.Value())};
+        auto wgc = capture::CaptureSession::Start(*device_, request.targetWindow,
+                                                  *queue_, *clock_);
+        if (wgc) {
+            sessionResult = SessionResult{std::move(wgc.Value())};
         } else {
-            sessionResult = SessionResult{disp.TakeError()};
+            sessionResult = SessionResult{wgc.TakeError()};
         }
     }
     if (!sessionResult) {
@@ -743,10 +671,6 @@ bool Coordinator::PrepareSession(const StartRecordingRequest& request) {
         writer_.reset();
         converter_.reset();
         queue_.reset();
-        if (savedPlacement_ != nullptr) {
-            (void)WindowPlacementManager().Restore(*savedPlacement_);
-            savedPlacement_.reset();
-        }
         PublishError(e);
         return false;
     }
@@ -863,40 +787,16 @@ bool Coordinator::PrepareSession(const StartRecordingRequest& request) {
         }
     }
 
-    // 9. Disk guard + topology watcher + timing anchors. The topology watcher
-    // guards the virtual display only; parked-window sessions end through the
-    // target-liveness poll instead.
+    // 9. Disk guard + timing anchors.
     diskGuard_.Begin(partialPath_.parent_path(), preset.bitrateBps);
     {
         std::lock_guard<std::mutex> lock(timelineMutex_);
         timeline_.StartAt(Monotonic100Ns(*clock_));
         audioCursor100Ns_ = -1; // fresh session: re-anchor the audio cursor
     }
-    if (!windowTarget) {
-        auto watcherResult = topologyWatcher_.Start([this] { displayLost_ = true; });
-        if (!watcherResult) {
-            // Non-fatal: the consume loop still re-checks the display on events.
-            log::Warning("Coordinator", "TOPOLOGY_WATCHER_UNAVAILABLE", correlationId_,
-                         L"Topology watcher unavailable; falling back to event-only checks.");
-        }
-    }
 
     {
         std::lock_guard<std::mutex> lock(stateMutex_);
-        snapshot_.virtualMonitorActive = !windowTarget;
-        if (windowTarget) {
-            RECT wr{};
-            GetWindowRect(request.targetWindow, &wr);
-            snapshot_.monitorX = wr.left;
-            snapshot_.monitorY = wr.top;
-            snapshot_.monitorW = wr.right - wr.left;
-            snapshot_.monitorH = wr.bottom - wr.top;
-        } else {
-            snapshot_.monitorX = monitor.monitorRect.left;
-            snapshot_.monitorY = monitor.monitorRect.top;
-            snapshot_.monitorW = monitor.monitorRect.right - monitor.monitorRect.left;
-            snapshot_.monitorH = monitor.monitorRect.bottom - monitor.monitorRect.top;
-        }
         snapshot_.partialPath = partialPath_.wstring();
         snapshot_.finalPath = finalPath_.wstring();
     }
@@ -1002,19 +902,6 @@ void Coordinator::ConsumeLoop() {
                 log::Info("Coordinator", "TARGET_CLOSED", correlationId_,
                           L"Target window closed; stopping and saving the recording.");
                 SetStopRequested(StopReason::TargetLost);
-                break;
-            }
-        }
-
-        // Display loss (FR-015 / AC-002 guard): watcher sets the flag; verify
-        // against the actual topology to ignore transient churn.
-        if (displayLost_.exchange(false)) {
-            if (!display::TopologyService::FindVirtualMonitor().IsOk()) {
-                PublishError(Error(ErrorCode::DisplayDisconnected,
-                                   L"The virtual display was disconnected. The recording was "
-                                   L"stopped and saved.",
-                                   L"Virtual monitor disappeared during recording", S_OK, true));
-                SetStopRequested(StopReason::DisplayLost);
                 break;
             }
         }
@@ -1322,15 +1209,6 @@ void Coordinator::TeardownSession() {
         speech_.reset();
     }
 
-    topologyWatcher_.Stop();
-    popupTracker_.Stop();
-
-    // Restore the target window (FR-026 / NFR-013).
-    if (savedPlacement_ != nullptr) {
-        (void)WindowPlacementManager().Restore(*savedPlacement_);
-        savedPlacement_.reset();
-    }
-
     // Persist the final pipeline counters into the snapshot before the live
     // objects are destroyed: the UI and the dev CLI read the final
     // captured/encoded/dropped numbers after Stop, and GetStatus only sees
@@ -1399,17 +1277,6 @@ StatusSnapshot Coordinator::GetStatus() const {
             s.activeElapsedMs = timeline_.ActiveElapsed100Ns(Monotonic100Ns(*clock_)) / 10'000;
         }
     }
-    // Topology query on a slow cadence, outside the lock; it touches the
-    // display stack and would otherwise run on every UI timer tick (NFR-001).
-    const std::int64_t nowMs =
-        std::chrono::duration_cast<std::chrono::milliseconds>(clock_->MonotonicNow()).count();
-    std::int64_t last = lastMonitorCheckMs_.load(std::memory_order_relaxed);
-    if (nowMs - last >= kMonitorCheckIntervalMs) {
-        const bool active = display::SoftwareDisplayDevice::IsMonitorActive();
-        monitorActiveCached_.store(active, std::memory_order_relaxed);
-        lastMonitorCheckMs_.compare_exchange_strong(last, nowMs, std::memory_order_relaxed);
-    }
-    s.virtualMonitorActive = monitorActiveCached_.load(std::memory_order_relaxed);
     return s;
 }
 

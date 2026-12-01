@@ -22,8 +22,6 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Application", "src\Applicat
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "App", "src\App\App.vcxproj", "{C07B9CA6-8BBE-4ED3-95F6-E7D9CBA3B8C2}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "VirtualDisplayDriver", "src\Driver\VirtualDisplayDriver.vcxproj", "{D18CADB7-9CCF-4FE4-A6A7-F8EADCB4C9D3}"
-EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "UnitTests", "tests\UnitTests\UnitTests.vcxproj", "{E29DBEC8-ADD0-4AF5-B7B8-A9FBEDC5DAE4}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "MediaValidator", "tests\IntegrationTests\MediaValidator\MediaValidator.vcxproj", "{F3ACEFD9-BEE1-4BA6-8C89-BAACFED6EBF5}"
@@ -80,11 +78,6 @@ Global
 		{C07B9CA6-8BBE-4ED3-95F6-E7D9CBA3B8C2}.Release|x64.ActiveCfg = Release|x64
 		{C07B9CA6-8BBE-4ED3-95F6-E7D9CBA3B8C2}.Release|x64.Build.0 = Release|x64
 		{C07B9CA6-8BBE-4ED3-95F6-E7D9CBA3B8C2}.ReleaseSigned|x64.ActiveCfg = Release|x64
-		{D18CADB7-9CCF-4FE4-A6A7-F8EADCB4C9D3}.Debug|x64.ActiveCfg = Debug|x64
-		{D18CADB7-9CCF-4FE4-A6A7-F8EADCB4C9D3}.Debug|x64.Build.0 = Debug|x64
-		{D18CADB7-9CCF-4FE4-A6A7-F8EADCB4C9D3}.Release|x64.ActiveCfg = Release|x64
-		{D18CADB7-9CCF-4FE4-A6A7-F8EADCB4C9D3}.Release|x64.Build.0 = Release|x64
-		{D18CADB7-9CCF-4FE4-A6A7-F8EADCB4C9D3}.ReleaseSigned|x64.ActiveCfg = Release|x64
 		{E29DBEC8-ADD0-4AF5-B7B8-A9FBEDC5DAE4}.Debug|x64.ActiveCfg = Debug|x64
 		{E29DBEC8-ADD0-4AF5-B7B8-A9FBEDC5DAE4}.Debug|x64.Build.0 = Debug|x64
 		{E29DBEC8-ADD0-4AF5-B7B8-A9FBEDC5DAE4}.Release|x64.ActiveCfg = Release|x64

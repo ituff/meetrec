@@ -199,14 +199,10 @@ A step-by-step illustrated manual is published on the
 
 Prerequisites: **Visual Studio 2022** (or Build Tools) with the *Desktop development with C++*
 workload — tested with MSVC 14.44 (v143) and Windows SDK **10.0.26100.0**. C++/WinRT headers
-ship with the SDK. The optional UMDF driver additionally needs the matching
-[WDK](https://learn.microsoft.com/windows-hardware/drivers/download-the-wdk).
+ship with the SDK. Window capture needs no display driver and no WDK.
 
 ```powershell
-# Application + tests (works without the WDK)
-powershell -File scripts\build.ps1 -Configuration Debug -SkipDriver
-
-# Full build including the UMDF virtual display driver (requires WDK)
+# Application + tests
 powershell -File scripts\build.ps1 -Configuration Debug
 
 # Run the unit tests / clean
@@ -232,7 +228,6 @@ Outputs follow the artifact convention (design.md §7.3):
 ```text
 artifacts/<Configuration>/
   app/MeetRec.exe                     # controller application
-  driver/VirtualDisplayDriver.*       # UMDF driver package (WDK builds only)
   tests/UnitTests.exe                 # unit test runner
   tests/MediaValidator.exe            # test-only MP4 validation tool
   obj/…                               # static libraries and intermediates
@@ -243,7 +238,7 @@ artifacts/<Configuration>/
 
 `.github/workflows/build-release.yml` builds the Windows x64 Release package on a
 `windows-2022` runner: `src/App/App.rc` provides the version (a `v*` tag must match it),
-Release build with `-SkipDriver` plus the full Release unit suite, pinned BtbN FFmpeg n9.0
+Release build plus the full Release unit suite, pinned BtbN FFmpeg n9.0
 download verified against `checksums.sha256`, packaging into
 `MeetRec-<version>-win64-with-ffmpeg.zip`, a bundled-ffmpeg/libx264 smoke encode, and on a
 `v*` tag push a GitHub Release with the zip and `SHA256SUMS.txt`. PRs and manual dispatches
@@ -257,19 +252,14 @@ runs.
   <img src="docs/images/architecture.svg" width="820" alt="MeetRec architecture">
 </p>
 
-All first-party modules are static libraries linked into `MeetRec.exe` (NFR-033); the optional
-UMDF 2 / IddCx virtual display driver (derived from Microsoft's
-[IndirectDisplay sample](https://github.com/microsoft/Windows-driver-samples/tree/main/video/IndirectDisplay),
-MIT) remains a separate binary (NFR-034). Driver staging scripts:
-`scripts/testsign.ps1`, `scripts/install-driver.ps1`, `scripts/remove-driver.ps1` — the
-test-signed driver requires Windows Test Mode on dedicated dev machines only
-(see [docs/sample-audit-idd.md](docs/sample-audit-idd.md)).
+All first-party modules are static libraries linked into `MeetRec.exe` (NFR-033). Recording
+uses window capture only (Windows.Graphics.Capture or GDI PrintWindow); the legacy UMDF/IddCx
+virtual display driver and its staging scripts were removed in 1.7.0.
 
 ## Developer CLI
 
 ```text
 MeetRec.exe                              # controller UI (also creates the tray icon)
-MeetRec.exe --dev-record ...             # headless virtual-display recording
 MeetRec.exe --dev-record-window ...      # headless window recording
 MeetRec.exe --self-check                 # read-only capability report (support tool)
 MeetRec.exe --encode-test ...            # full encode-pipeline validation without a driver
@@ -306,8 +296,9 @@ MeetRec.exe --update-window              # open the update window when a check f
 | `--post-transcript` | With `--audio`: after stop, decode the MP4 and write `.srt`/`.txt` (ignored when `--transcript` is also set) |
 | `--audio-out/-in <endpoint-id>` | Pin the recorded render/capture endpoints |
 
-Exit codes for `--dev-record`: `0` success · `2` driver/display missing · `3` start rejected ·
-`4` never reached Recording · `5` stopped with error · `6` post-recording subtitles failed.
+Exit codes for `--dev-record-window`: `0` success · `2` target window missing · `3` start
+rejected · `4` never reached Recording · `5` stopped with error · `6` post-recording
+subtitles failed.
 
 The default (`--backend auto`) encodes through an **ffmpeg.exe child process** when ffmpeg is
 available (`VSR_FFMPEG_PATH`, the application directory, `PATH`, or `C:\ffmpeg\bin`) and
@@ -522,14 +513,10 @@ VAD + SenseVoice 识别并写入 MP4 旁的同名 `.srt`/`.txt`。结果卡显�
 
 前置条件:**Visual Studio 2022**(或 Build Tools)勾选 *Desktop development with C++*——
 已测工具链 MSVC 14.44(v143)+ Windows SDK **10.0.26100.0**;C++/WinRT 头文件随 SDK 提供。
-可选的 UMDF 驱动还需匹配的
-[WDK](https://learn.microsoft.com/windows-hardware/drivers/download-the-wdk)。
+窗口捕获不需要显示驱动,也不需要 WDK。
 
 ```powershell
-# 应用 + 测试(无需 WDK)
-powershell -File scripts\build.ps1 -Configuration Debug -SkipDriver
-
-# 完整构建(含 UMDF 虚拟显示器驱动,需 WDK)
+# 应用 + 测试
 powershell -File scripts\build.ps1 -Configuration Debug
 
 # 运行单元测试 / 清理
@@ -554,7 +541,6 @@ MeetRec.exe --speech-test sample16k.wav --out artifacts\speech-smoke
 ```text
 artifacts/<Configuration>/
   app/MeetRec.exe                     # 控制器应用
-  driver/VirtualDisplayDriver.*       # UMDF 驱动包(仅 WDK 构建)
   tests/UnitTests.exe                 # 单元测试运行器
   tests/MediaValidator.exe            # 测试专用 MP4 校验工具
   obj/…                               # 静态库与中间产物
@@ -564,7 +550,7 @@ artifacts/<Configuration>/
 ## 自动构建
 
 `.github/workflows/build-release.yml` 在 `windows-2022` runner 上构建 Windows x64 Release
-包:版本号取自 `src/App/App.rc`(`v*` 标签必须匹配),以 `-SkipDriver` 做 Release 构建 +
+包:版本号取自 `src/App/App.rc`(`v*` 标签必须匹配),做 Release 构建 +
 完整 Release 单元测试,下载固定的 BtbN FFmpeg n9.0 并校验 `checksums.sha256`,打包为
 `MeetRec-<版本>-win64-with-ffmpeg.zip`,执行内置 ffmpeg/libx264 冒烟编码;推送 `v*` 标签时
 发布(或更新)GitHub Release(附 zip 与 `SHA256SUMS.txt`)。PR 与手动触发只构建/测试/打包,
@@ -577,18 +563,14 @@ artifacts/<Configuration>/
   <img src="docs/images/architecture.svg" width="820" alt="MeetRec 架构">
 </p>
 
-所有第一方模块均为静态库,链接进 `MeetRec.exe`(NFR-033);可选的 UMDF 2 / IddCx 虚拟显示
-器驱动(派生自微软
-[IndirectDisplay 示例](https://github.com/microsoft/Windows-driver-samples/tree/main/video/IndirectDisplay),MIT)
-保持为独立二进制(NFR-034)。驱动相关脚本:`scripts/testsign.ps1`、
-`scripts/install-driver.ps1`、`scripts/remove-driver.ps1`——测试签名的驱动需要开启
-Windows 测试模式,仅限专用开发机(见 [docs/sample-audit-idd.md](docs/sample-audit-idd.md))。
+所有第一方模块均为静态库,链接进 `MeetRec.exe`(NFR-033)。录制只使用窗口捕获
+(Windows.Graphics.Capture 或 GDI PrintWindow);旧的 UMDF/IddCx 虚拟显示器驱动及其
+签名/安装脚本已在 1.7.0 移除。
 
 ## 开发者命令行
 
 ```text
 MeetRec.exe                              # 控制器界面(同时创建托盘图标)
-MeetRec.exe --dev-record ...             # 无界面虚拟显示器录制
 MeetRec.exe --dev-record-window ...      # 无界面窗口录制
 MeetRec.exe --self-check                 # 只读能力报告(支持/诊断工具)
 MeetRec.exe --encode-test ...            # 无驱动的完整编码管线验证
@@ -625,7 +607,7 @@ MeetRec.exe --update-window              # 检查到更新时直接打开更新�
 | `--post-transcript` | 配合 `--audio`:录制结束后解码 MP4 并生成 `.srt`/`.txt`(同时指定 `--transcript` 时以实时转录为准) |
 | `--audio-out/-in <endpoint-id>` | 指定录制回放/捕获端点 |
 
-`--dev-record` 退出码:`0` 成功 · `2` 驱动/显示器不可用 · `3` 启动被拒绝 ·
+`--dev-record-window` 退出码:`0` 成功 · `2` 缺少目标窗口 · `3` 启动被拒绝 ·
 `4` 超时未进入录制 · `5` 录制因错误停止 · `6` 录制后字幕生成失败。
 
 默认(`--backend auto`)在 ffmpeg 可用时通过 **ffmpeg.exe 子进程**编码(`VSR_FFMPEG_PATH`、

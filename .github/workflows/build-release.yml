@@ -82,9 +82,9 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Package version: $version (App.rc $appVersion)"
 
-      - name: Build Release (x64, driver skipped)
+      - name: Build Release (x64)
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Configuration Release -SkipDriver
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Configuration Release
 
       - name: Run unit tests (Release)
         shell: pwsh

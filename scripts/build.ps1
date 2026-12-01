@@ -1,21 +1,18 @@
 # Virtual Screen Recorder - deterministic build script (T003, NFR-036).
 #
 # Usage:
-#   powershell -File scripts\build.ps1 [-Configuration Debug|Release] [-SkipDriver]
+#   powershell -File scripts\build.ps1 [-Configuration Debug|Release]
 #
-# Builds the whole solution for x64. With -SkipDriver only the application and
-# test projects build (useful on machines without the WDK). Driver builds fail
-# the script when the WDK is missing, with an actionable message.
+# Builds the application and test projects for x64. Window capture is the only
+# recording route; there is no virtual display driver to build.
 
 param(
     [ValidateSet("Debug", "Release")]
-    [string]$Configuration = "Debug",
-    [switch]$SkipDriver
+    [string]$Configuration = "Debug"
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$solution = Join-Path $root "VirtualScreenRecorder.sln"
 $solutionDirParam = "/p:SolutionDir=$root\"
 
 . (Join-Path $PSScriptRoot "common.ps1")
@@ -43,27 +40,16 @@ Set-Content -Path $versionHeader -Value (
     '#pragma once',
     ('#define VSR_BUILD_COMMIT L"' + $stamp + '"'))
 
-$extra = @{}
-$buildTargets = @($solution)
-if ($SkipDriver) {
-    $extra["driverSkipped"] = $true
-    # Project list mirrors the solution minus the driver.
-    $buildTargets = @(
-        (Join-Path $root "src\App\App.vcxproj"),
-        (Join-Path $root "tests\UnitTests\UnitTests.vcxproj"),
-        (Join-Path $root "tests\IntegrationTests\MediaValidator\MediaValidator.vcxproj")
-    )
-} else {
-    try {
-        Assert-WdkInstalled
-    } catch {
-        Write-Host $_.Message -ForegroundColor Red
-        exit 2
-    }
-}
+$buildTargets = @(
+    (Join-Path $root "src\App\App.vcxproj"),
+    (Join-Path $root "tests\UnitTests\UnitTests.vcxproj"),
+    (Join-Path $root "tests\IntegrationTests\MediaValidator\MediaValidator.vcxproj")
+)
 
 foreach ($target in $buildTargets) {
-    & $msbuild $target "/m" "/restore" "/p:Configuration=$Configuration" "/p:Platform=x64" `
+    # No NuGet packages are referenced, so skip /restore: on a hosted runner
+    # an unreachable package source can stall a build for many minutes.
+    & $msbuild $target "/m" "/p:Configuration=$Configuration" "/p:Platform=x64" `
         $solutionDirParam "/v:m" "/nologo"
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Build FAILED (msbuild exit $LASTEXITCODE) for $target." -ForegroundColor Red
@@ -71,6 +57,6 @@ foreach ($target in $buildTargets) {
     }
 }
 
-Write-BuildManifest -SolutionRoot $root -Configuration $Configuration -Extra $extra
+Write-BuildManifest -SolutionRoot $root -Configuration $Configuration
 Write-Host "Build succeeded." -ForegroundColor Green
 exit 0

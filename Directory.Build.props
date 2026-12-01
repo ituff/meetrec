@@ -2,13 +2,10 @@
 <!--
   Virtual Screen Recorder - shared build conventions (NFR-031, NFR-032, NFR-033).
 
-  Applies to all first-party application projects. The UMDF driver project is
-  excluded by project name because the WindowsUserModeDriver10.0 toolset
-  defines its own warnings, defines, and library configuration that must not be
-  overridden by application conventions.
+  Applies to all first-party application projects.
 -->
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
-  <PropertyGroup Condition="'$(MSBuildProjectName)' != 'VirtualDisplayDriver'">
+  <PropertyGroup>
     <ConfigurationType Condition="'$(ConfigurationType)' == ''">StaticLibrary</ConfigurationType>
     <PlatformToolset Condition="'$(PlatformToolset)' == ''">v143</PlatformToolset>
     <WindowsTargetPlatformVersion Condition="'$(WindowsTargetPlatformVersion)' == ''">10.0.26100.0</WindowsTargetPlatformVersion>
@@ -24,7 +21,7 @@
     <IntDir Condition="'$(IntDir)' == ''">$(VsrArtifactsRoot)obj\$(Configuration)\$(MSBuildProjectName)\</IntDir>
   </PropertyGroup>
 
-  <ItemDefinitionGroup Condition="'$(MSBuildProjectName)' != 'VirtualDisplayDriver'">
+  <ItemDefinitionGroup>
     <ClCompile>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <ConformanceMode>true</ConformanceMode>
@@ -42,14 +39,14 @@
     </Link>
   </ItemDefinitionGroup>
 
-  <ItemDefinitionGroup Condition="'$(MSBuildProjectName)' != 'VirtualDisplayDriver' AND '$(Configuration)' == 'Debug'">
+  <ItemDefinitionGroup Condition="'$(Configuration)' == 'Debug'">
     <ClCompile>
       <Optimization>Disabled</Optimization>
       <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
   </ItemDefinitionGroup>
-  <ItemDefinitionGroup Condition="'$(MSBuildProjectName)' != 'VirtualDisplayDriver' AND '$(Configuration)' != 'Debug'">
+  <ItemDefinitionGroup Condition="'$(Configuration)' != 'Debug'">
     <ClCompile>
       <Optimization>MaxSpeed</Optimization>
       <FunctionLevelLinking>true</FunctionLevelLinking>

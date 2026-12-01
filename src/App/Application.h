@@ -27,13 +27,12 @@ public:
 
     // Runs the interactive app. Returns the process exit code.
     int RunInteractive();
-    // Runs the headless development recording entry point (T040). With
-    // `targetWindow` set, records that window driverless (parked off-screen);
-    // with null, brings up the virtual display and records it (dev path).
-    // `captureAudio` opts the run into the system-audio (WASAPI loopback ->
-    // AAC) stream.
+    // Runs the headless development recording entry point (T040). Records the
+    // given target window; window capture is the only route, so a null target
+    // is rejected. `captureAudio` opts the run into the system-audio (WASAPI
+    // loopback -> AAC) stream.
     int RunDevRecord(int seconds, const std::wstring& presetName,
-                     const std::wstring& outputDir, HWND targetWindow = nullptr,
+                     const std::wstring& outputDir, HWND targetWindow,
                      encoder::EncoderPreference encoder = encoder::EncoderPreference::Auto,
                      bool captureAudio = false,
                      encoder::WriterBackend backend = encoder::WriterBackend::Auto,

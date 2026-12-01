@@ -323,8 +323,6 @@ AMD AMF),速度快很多;同样画质下文件通常比 CPU 编码略大。检�
 | `VSR-TRANSCODE-FAILED` | 压缩失败(源文件无法读取或 ffmpeg 失败) | 确认源文件能正常播放;创建诊断包并反馈 |
 | `VSR-OUTPUT-DISK-LOW` | 磁盘空间不足 | 清理保存位置所在磁盘 |
 | `VSR-OUTPUT-NOT-WRITABLE` | 保存位置不可写 | 更换到有写权限的目录(如 D:\) |
-| `VSR-DISPLAY-DISCONNECTED` | 虚拟显示器中途断开(仅虚拟显示器路径) | 已安全保存此前内容;重新开始即可 |
-| `VSR-INIT-DRIVER-MISSING` / `VSR-DISPLAY-NOT-FOUND` | 虚拟显示器驱动不可用(仅虚拟显示器路径) | 窗口录制无需驱动;仅开发场景需要安装 |
 | `VSR-INTERNAL-STATE` | 内部状态异常 | 创建诊断包并反馈 |
 
 ### 8.3 常见问题排查表

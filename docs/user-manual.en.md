@@ -359,8 +359,6 @@ explanation plus three actions:
 | `VSR-TRANSCODE-FAILED` | Compression failed (unreadable source or ffmpeg error) | Check the source plays; create a diagnostics package |
 | `VSR-OUTPUT-DISK-LOW` | Disk below the free-space guard | Free space on the output drive |
 | `VSR-OUTPUT-NOT-WRITABLE` | Output location not writable | Choose a directory you can write to (e.g. D:\) |
-| `VSR-DISPLAY-DISCONNECTED` | Virtual display removed mid-recording | Content recorded so far is saved safely; just start again |
-| `VSR-INIT-DRIVER-MISSING` / `VSR-DISPLAY-NOT-FOUND` | Virtual display driver unavailable | Window recording needs no driver; driver install is a dev-only scenario |
 | `VSR-INTERNAL-STATE` | Unexpected internal state | Create a diagnostics package and report |
 
 ### 8.3 Common symptoms

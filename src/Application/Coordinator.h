@@ -16,8 +16,6 @@
 #include <thread>
 #include <vector>
 
-#include <DisplayControl/SoftwareDisplayDevice.h>
-#include <DisplayControl/TopologyService.h>
 #include <Infrastructure/Clock.h>
 #include <Infrastructure/Error.h>
 #include <Infrastructure/Result.h>
@@ -30,7 +28,6 @@
 #include <Encoder/EncoderProbe.h>
 #include <Encoder/VideoPreset.h>
 #include <Encoder/VideoWriterFactory.h>
-#include <WindowManagement/PopupTracker.h>
 
 namespace vsr::capture {
 class BoundedFrameQueue;
@@ -42,10 +39,6 @@ namespace vsr::encoder {
 class VideoConverter;
 struct EncoderCapability;
 } // namespace vsr::encoder
-namespace vsr::window {
-class WindowPlacementManager;
-struct SavedPlacement;
-} // namespace vsr::window
 namespace vsr::speech {
 class CaptionFeed;
 class SpeechSession;
@@ -56,7 +49,7 @@ namespace vsr::app {
 using encoder::QualityPreset;
 
 struct StartRecordingRequest {
-    HWND targetWindow = nullptr; // null => record the virtual display only (dev CLI)
+    HWND targetWindow = nullptr; // required: only real windows are recorded
     std::filesystem::path outputDirectory;
     QualityPreset preset = QualityPreset::Standard;
     encoder::EncoderPreference encoderPreference = encoder::EncoderPreference::Auto;
@@ -87,7 +80,7 @@ struct StartRecordingRequest {
     std::shared_ptr<speech::CaptionFeed> captionFeed;
 };
 
-enum class StopReason { User, TargetLost, DisplayLost, DeviceLost, DiskLow, WriteFailed, Shutdown };
+enum class StopReason { User, TargetLost, DeviceLost, DiskLow, WriteFailed, Shutdown };
 
 class Coordinator {
 public:
@@ -105,10 +98,6 @@ public:
     Result<void> Resume();
     // Idempotent (FR-073): Stop outside Recording/Paused completes immediately.
     Result<void> Stop(StopReason reason);
-
-    // FR-016/FR-017: display management is only valid when not recording.
-    Result<display::MonitorDescriptor> EnsureVirtualDisplay();
-    Result<void> DisableVirtualDisplay();
 
     // Faulted -> Ready recovery.
     Result<void> Reset();
@@ -188,7 +177,6 @@ private:
     std::atomic<bool> paused_{false};
 
     // Failure monitors (set from watcher callbacks).
-    std::atomic<bool> displayLost_{false};
     std::atomic<bool> targetLost_{false};
 
     // Session objects (owned by the worker between Preparing and Stopping).
@@ -219,11 +207,7 @@ private:
     std::int64_t audioCursor100Ns_ = -1;
     std::unique_ptr<encoder::VideoConverter> converter_;
     std::unique_ptr<encoder::IVideoWriter> writer_;
-    std::unique_ptr<window::SavedPlacement> savedPlacement_;
     std::unique_ptr<encoder::EncoderCapability> encoderCap_;
-    display::SoftwareDisplayDevice softwareDevice_;
-    display::TopologyWatcher topologyWatcher_;
-    window::PopupTracker popupTracker_; // FR-029 / T100
     HANDLE recordingMutex_ = nullptr; // per-user-session recording mutex (FR-074)
 
     // Timing. timeline_ is written by UI-thread commands (Pause/Resume) and
@@ -255,12 +239,6 @@ private:
     bool captureFallbackTried_ = false;
     std::uint64_t lastSeenCapturedCount_ = 0;
     std::int64_t lastCapturedChangeMs_ = 0;
-
-    // Monitor liveness is queried on a slow cadence (NFR-001: the 100 ms UI
-    // timer must not drive full topology queries).
-    static constexpr std::int64_t kMonitorCheckIntervalMs = 2000;
-    mutable std::atomic<std::int64_t> lastMonitorCheckMs_{-1'000'000};
-    mutable std::atomic<bool> monitorActiveCached_{false};
 };
 
 } // namespace vsr::app

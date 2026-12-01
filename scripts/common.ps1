@@ -29,30 +29,6 @@ function Get-MsBuildPath {
     return $msbuild
 }
 
-function Test-WdkInstalled {
-    # The WDK integrates the WindowsUserModeDriver10.0 platform toolset and
-    # ships the driver build props under Windows Kits\<ver>\build.
-    $roots = @(
-        (Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\build"),
-        (Join-Path $env:ProgramFiles "Windows Kits\10\build")
-    )
-    foreach ($root in $roots) {
-        if (Test-Path $root) { return $true }
-    }
-    return $false
-}
-
-function Assert-WdkInstalled {
-    if (-not (Test-WdkInstalled)) {
-        throw @"
-[VSR-BLD-004] The Windows Driver Kit (WDK) is not installed.
-The virtual display driver project requires the WDK matching the installed
-Windows SDK (10.0.26100.0). Download: https://learn.microsoft.com/windows-hardware/drivers/download-the-wdk
-Re-run with -SkipDriver to build only the application and tests.
-"@
-    }
-}
-
 function Get-GitCommitId {
     try {
         $id = & git rev-parse --short HEAD 2>$null
@@ -75,7 +51,6 @@ function Write-BuildManifest {
         builtAtUtc     = (Get-Date).ToUniversalTime().ToString("o")
         visualStudio   = $vsPath
         windowsSdk     = "10.0.26100.0"
-        wdkPresent     = Test-WdkInstalled
         machine        = $env:COMPUTERNAME
     }
     foreach ($k in $Extra.Keys) { $manifest[$k] = $Extra[$k] }

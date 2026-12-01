@@ -21,7 +21,6 @@
 #include <Encoder/FfmpegWriter.h>
 #include <Encoder/H264Mp4Writer.h>
 #include <Encoder/VideoConverter.h>
-#include <DisplayControl/SoftwareDisplayDevice.h>
 #include <DisplayControl/TopologyService.h>
 #include <Encoder/EncoderProbe.h>
 #include <Encoder/VideoPreset.h>
@@ -196,7 +195,7 @@ std::wstring Application::OsBuildString() {
 
 int Application::RunSelfCheck() {
     // Support/diagnostics report. Read-only: creates a D3D device and probes
-    // encoders, but never creates the virtual display or writes files.
+    // encoders, but never starts a recording or writes files.
     AttachParentConsole();
 
     struct Section {
@@ -262,17 +261,7 @@ int Application::RunSelfCheck() {
         }
     }
 
-    // 6. Virtual display driver + monitor (FR-013/FR-014).
-    {
-        const bool adapterPresent = display::SoftwareDisplayDevice::IsAdapterDevicePresent();
-        const bool monitorActive = display::SoftwareDisplayDevice::IsMonitorActive();
-        sections.push_back({L"Virtual display driver", adapterPresent || monitorActive,
-                            std::wstring(L"adapter device ") +
-                                (adapterPresent ? L"present" : L"absent") +
-                                L", monitor " + (monitorActive ? L"active" : L"inactive")});
-    }
-
-    // 7. Topology summary (sanitized).
+    // 6. Topology summary (sanitized).
     {
         const auto summary = display::TopologyService::Summarize();
         std::wstring detail = std::to_wstring(summary.monitors.size()) + L" active monitor(s)";
@@ -552,9 +541,13 @@ int Application::RunDevRecord(int seconds, const std::wstring& presetName,
                               bool postTranscript,
                               const std::wstring& competeFile,
                               std::uint64_t* droppedFramesOut) {
-    // T040: command-line development entry point recording the virtual
-    // display for a fixed duration, without UI or window movement.
+    // T040: command-line development entry point for a fixed-duration window
+    // recording, without UI.
     AttachParentConsole();
+    if (targetWindow == nullptr) {
+        wprintf(L"[dev-record] FAILED: a target window is required\n");
+        return 2;
+    }
     if (!InitRuntime()) {
         return 1;
     }
@@ -601,31 +594,13 @@ int Application::RunDevRecord(int seconds, const std::wstring& presetName,
         fflush(stdout);
     }
 
-    // Window targets record driverless; only the display-only dev path needs
-    // the virtual display to be up.
-    if (targetWindow == nullptr) {
-        auto display = coordinator_->EnsureVirtualDisplay();
-        if (!display) {
-            const Error e = display.TakeError();
-            wprintf(L"[dev-record] FAILED: %s (code %hs)\n", e.userMessage.c_str(),
-                    ToString(e.code));
-            ShutdownRuntime();
-            return 2;
-        }
-        wprintf(L"[dev-record] virtual display active at %ld,%ld %ldx%ld\n",
-                display.Value().monitorRect.left,
-                display.Value().monitorRect.top,
-                display.Value().monitorRect.right - display.Value().monitorRect.left,
-                display.Value().monitorRect.bottom - display.Value().monitorRect.top);
-    }
-
     std::shared_ptr<speech::CaptionFeed> captionFeed;
-    if (generateTranscript && targetWindow != nullptr) {
+    if (generateTranscript) {
         captionFeed = std::make_shared<speech::CaptionFeed>();
     }
 
     StartRecordingRequest request;
-    request.targetWindow = targetWindow; // null => display-only dev mode
+    request.targetWindow = targetWindow; // required: window capture only
     request.outputDirectory = outputDir;
     request.preset = preset;
     request.encoderPreference = encoderPreference;
@@ -698,7 +673,7 @@ int Application::RunDevRecord(int seconds, const std::wstring& presetName,
     // overlay needs one for its timer and paints, so pump while holding.
     // GDI+ is normally started by RunInteractive; this path starts it only
     // while the overlay is alive and shuts it down after destroying it.
-    bool overlayShown = captionFeed != nullptr && targetWindow != nullptr;
+    bool overlayShown = captionFeed != nullptr;
     ULONG_PTR overlayGdiplusToken = 0;
     std::unique_ptr<CaptionOverlay> overlay;
     std::unique_ptr<CaptionTranslator> overlayTranslator;
@@ -1371,14 +1346,9 @@ int wmain(int argc, wchar_t* argv[]) {
     }
 
     if (argc >= 2 && wcscmp(argv[1], L"--dev-record") == 0) {
-        const DevRecordOptions o = ParseDevRecordOptions(argc, argv);
-        const int code = Application::Instance().RunDevRecord(o.seconds, o.preset, o.outputDir,
-                                                              nullptr, o.encoder, o.audio,
-                                                              o.backend, o.audioOutId,
-                                                              o.audioInId, o.transcript,
-                                                              o.postTranscript);
+        wprintf(L"[dev-record] this mode was removed; use --dev-record-window\n");
         if (coInit == S_OK || coInit == S_FALSE) CoUninitialize();
-        return code;
+        return 2;
     }
 
     if (argc >= 3 && wcscmp(argv[1], L"--dev-compete") == 0) {

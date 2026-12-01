@@ -24,10 +24,6 @@ struct StatusSnapshot {
     DWORD targetPid = 0;
     std::wstring targetExeName;
 
-    // Virtual display.
-    bool virtualMonitorActive = false;
-    LONG monitorX = 0, monitorY = 0, monitorW = 0, monitorH = 0;
-
     // Output.
     std::wstring outputDirectory;
     std::wstring partialPath;

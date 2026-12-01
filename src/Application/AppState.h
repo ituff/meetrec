@@ -22,7 +22,7 @@ const wchar_t* ToString(AppState state) noexcept;
 bool IsTransitionAllowed(AppState from, AppState to) noexcept;
 
 // Commands driving the state machine.
-enum class Command { None, Start, Pause, Resume, Stop, EnableDisplay, DisableDisplay, Reset, Exit };
+enum class Command { None, Start, Pause, Resume, Stop, Reset, Exit };
 
 // Pure command validation used by both the coordinator and the UI to enable
 // or disable controls (spec.md §8: invalid commands are disabled and

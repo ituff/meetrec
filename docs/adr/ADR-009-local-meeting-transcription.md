@@ -228,7 +228,7 @@ generates the subtitle files **after** the recording, from the finalized MP4:
 - **Logging**: `POST_TRANSCRIPT_*` events contain paths, segment counts and timings only;
   recognized text is never logged (FR-094).
 
-Validation: 127 unit tests pass (settings precedence, no-label SRT/TXT, ffmpeg argument
+Validation: 126 unit tests pass (settings precedence, no-label SRT/TXT, ffmpeg argument
 builder). `MeetRec --transcribe-recording artifacts/test-speech/overlay2/Recording_20261126_215643.mp4`
 decoded a 25 s recording and wrote 4 cues in 15.9 s with no Them/Me prefixes and no leftover
 `.pcm` file. An integrated `--dev-record-window --audio --post-transcript` run queued and

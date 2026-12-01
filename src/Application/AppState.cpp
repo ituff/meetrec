@@ -66,11 +66,6 @@ bool IsCommandAllowed(AppState state, Command command) noexcept {
             // FR-073: Stop is valid while recording or paused; the
             // coordinator treats Stop in non-recording states as a no-op.
             return state == AppState::Recording || state == AppState::Paused;
-        case Command::EnableDisplay:
-            return state == AppState::Ready || state == AppState::Faulted;
-        case Command::DisableDisplay:
-            // FR-017: rejected while Preparing/Recording/Paused/Stopping.
-            return state == AppState::Ready || state == AppState::Faulted;
         case Command::Reset:
             // Faulted -> Ready recovery.
             return state == AppState::Faulted;

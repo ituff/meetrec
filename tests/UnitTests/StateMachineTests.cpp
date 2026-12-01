@@ -88,16 +88,6 @@ VSR_TEST(StateMachine, StopWhileRecordingOrPaused) {
     VSR_CHECK(!IsCommandAllowed(AppState::Stopping, Command::Stop));
 }
 
-VSR_TEST(StateMachine, DisplayDisableRejectedWhileActive) {
-    // FR-017: rejected while Preparing, Recording, Paused, Stopping.
-    VSR_CHECK(IsCommandAllowed(AppState::Ready, Command::DisableDisplay));
-    VSR_CHECK(IsCommandAllowed(AppState::Faulted, Command::DisableDisplay));
-    VSR_CHECK(!IsCommandAllowed(AppState::Preparing, Command::DisableDisplay));
-    VSR_CHECK(!IsCommandAllowed(AppState::Recording, Command::DisableDisplay));
-    VSR_CHECK(!IsCommandAllowed(AppState::Paused, Command::DisableDisplay));
-    VSR_CHECK(!IsCommandAllowed(AppState::Stopping, Command::DisableDisplay));
-}
-
 VSR_TEST(StateMachine, ResetOnlyFromFaulted) {
     VSR_CHECK(IsCommandAllowed(AppState::Faulted, Command::Reset));
     VSR_CHECK(!IsCommandAllowed(AppState::Ready, Command::Reset));

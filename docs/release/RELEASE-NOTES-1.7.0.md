@@ -27,10 +27,18 @@ MeetRec 1.7.0 新增**「录制结束后自动生成字幕」**：会议期间�
 
 - 新增 `MeetRec.exe --transcribe-recording <mp4> [--model DIR] [--out BASE]
   [--lang zh|en] [--service]`，可无界面验证后处理链路。
-- `--dev-record` / `--dev-record-window` 支持 `--post-transcript`，在录制结束后自动执行
-  后处理（同时指定 `--transcript` 时以实时转录为准）。
+- `--dev-record-window` 支持 `--post-transcript`，在录制结束后自动执行后处理
+  （同时指定 `--transcript` 时以实时转录为准）；仅虚拟显示器使用的 `--dev-record`
+  模式已移除。
 - 新增 ffmpeg PCM 提取参数构建、无说话人标签的 TranscriptStore 模式、离线阻塞推流与
   `PostTranscriptService` 后台队列。
+
+### 构建与安装
+
+- 移除 `VirtualDisplayDriver` 项目、`--dev-record` 虚拟显示器分支、安装器驱动 payload
+  和 `-SkipDriver` 构建开关。产品只使用窗口捕获，构建不再需要 WDK。
+- 删除驱动专用的签名/安装脚本（`testsign.ps1`、`install-driver.ps1`、
+  `remove-driver.ps1`、`install-driver-toolset.ps1`）。
 
 ### 兼容性
 
@@ -42,7 +50,7 @@ MeetRec 1.7.0 新增**「录制结束后自动生成字幕」**：会议期间�
 ## 验证
 
 - Release / Debug 构建通过（Warning Level 4 + TreatWarningAsError）。
-- **127 个单元测试全部通过**，覆盖设置优先级、无说话人标签的 SRT/TXT、ffmpeg 参数构建。
+- **126 个单元测试全部通过**，覆盖设置优先级、无说话人标签的 SRT/TXT、ffmpeg 参数构建。
 - 25 秒与 11 秒真实语音录像：`--transcribe-recording` 生成 SRT/TXT，无「对方 / 我」
   前缀，临时 PCM 已清理；`--service` 后台队列路径同样通过。
 - `--dev-record-window --audio --post-transcript` 验证了停止后自动入队并执行（测试机
