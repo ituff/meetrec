@@ -1,4 +1,4 @@
-# MeetRec 1.6.1 — Windows 10/11 x64 便携版
+# MeetRec 1.7.0 — Windows 10/11 x64 便携版
 
 MeetRec 是会议与演示的窗口录制器：选择一个应用窗口，录成干净的 MP4，可同时混入系统声音（对方）和麦克风（我的声音）。
 
@@ -60,17 +60,19 @@ MeetRec 是会议与演示的窗口录制器：选择一个应用窗口，录成
 
 ## 会议转录（可选，P1）
 
-在「设置 → 字幕 → 录制后生成会议转录稿」中开启；首次开启会提示下载语音模型（带进度条，
+在「设置 → 字幕 → 录制时生成本地转录稿」中开启；首次开启会提示下载语音模型（带进度条，
 可取消），完成后自动安装到 `models\sensevoice\`。程序不再随 Release 提供独立模型包；
 离线环境可手动把模型文件放到 `models\sensevoice\`，或用 `VSR_SPEECH_MODEL_DIR` 指向已有目录。识别全程在本机
 完成，音频不会上传；支持普通话、粤语、英语、日语、韩语。SenseVoice 不支持热词，人名/产品名
 需要校对；录制时可在目标窗口上方显示句级实时字幕（底部字幕图标按钮、托盘菜单或
 `Ctrl+Alt+S` 开关，字体/字号/颜色/位置在「设置 → 字幕 → 字幕样式」调整；浮层右上角的
-拖动点可调整位置，双击恢复，位置会保存），结束后生成 `.srt`/`.txt`。模型许可证与归属见模型目录内的 `LICENSE`。
+拖动点可调整位置，双击恢复，位置会保存），结束后生成 `.srt`/`.txt`。如果不想在会议期间
+占用识别 CPU，可改开「录制结束后自动生成字幕」：录制完成后在后台解码录像音轨并生成字幕
+（混合音轨，不区分说话人；同时开启实时转录时以实时转录为准）。模型许可证与归属见模型目录内的 `LICENSE`。
 
 ---
 
-# MeetRec 1.6.1 — Windows 10/11 x64 (portable)
+# MeetRec 1.7.0 — Windows 10/11 x64 (portable)
 
 Unzip the whole folder and run `MeetRec.exe`. No installer, administrator rights, or virtual-display driver is required. `ffmpeg.exe`, `ffprobe.exe`, and their DLLs are included and must stay next to the application binary so the ffmpeg recording backend and the video compressor can be discovered. The C++ runtime is linked statically, so no VC++ Redistributable is needed.
 
@@ -86,4 +88,4 @@ Settings/logs: `%LOCALAPPDATA%\VirtualScreenRecorder`. Default recordings go to 
 
 **Optional live translation:** enable *Translate live captions* under Settings → Captions and pick a target language. The recognized text is sent to the free Bing/Edge online service (audio is never uploaded), and the translation is shown together with the original. Disable it for fully local recognition.
 
-**Optional meeting transcript (P1):** enable **Settings → Captions → Save a meeting transcript**; the first enable offers to download the speech model (~155 MB) with a progress bar and Cancel, then installs it into `models\sensevoice\` automatically. The app no longer publishes a separate model package in the release; for offline use, put the model files in `models\sensevoice\` manually or point `VSR_SPEECH_MODEL_DIR` at an existing model directory. Recognition is local; audio is never uploaded. It supports Mandarin, Cantonese, English, Japanese and Korean. SenseVoice has no hotword boosting, so names and product terms need review. While recording, a sentence-level caption overlay can follow the target window (footer CC icon button, tray menu or `Ctrl+Alt+S`; font/size/color/anchor are configurable under Settings → Captions → Caption style; drag the overlay grip to move it, double-click to reset); after stop, `.srt`/`.txt` are written next to the MP4. Model license and attribution are in the model directory's `LICENSE`.
+**Optional meeting transcript (P1):** enable **Settings → Captions → Save a meeting transcript while recording**; the first enable offers to download the speech model (~155 MB) with a progress bar and Cancel, then installs it into `models\sensevoice\` automatically. The app no longer publishes a separate model package in the release; for offline use, put the model files in `models\sensevoice\` manually or point `VSR_SPEECH_MODEL_DIR` at an existing model directory. Recognition is local; audio is never uploaded. It supports Mandarin, Cantonese, English, Japanese and Korean. SenseVoice has no hotword boosting, so names and product terms need review. While recording, a sentence-level caption overlay can follow the target window (footer CC icon button, tray menu or `Ctrl+Alt+S`; font/size/color/anchor are configurable under Settings → Captions → Caption style; drag the overlay grip to move it, double-click to reset); after stop, `.srt`/`.txt` are written next to the MP4. To keep recognition off the meeting CPU, enable **Generate subtitles after recording** instead: the finalized MP4 is decoded in the background and the same `.srt`/`.txt` pair is written without speaker labels (the live transcript wins when both options are on). Model license and attribution are in the model directory's `LICENSE`.

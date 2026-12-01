@@ -133,6 +133,7 @@ VSR_TEST(Settings, SaveAndLoadRoundTripViaTempFile) {
 VSR_TEST(Settings, TranscriptDefaults) {
     Settings s;
     VSR_CHECK(!s.generateTranscript);
+    VSR_CHECK(!s.generateTranscriptAfterRecording);
     VSR_CHECK(s.speechModelDirectory.empty());
     VSR_CHECK_EQ(s.captionFont, std::string("yahei"));
     VSR_CHECK_EQ(s.captionFontSize, 22);
@@ -146,6 +147,17 @@ VSR_TEST(Settings, TranscriptDefaults) {
 VSR_TEST(Settings, EncoderPreferenceDefaultsToSoftware) {
     Settings s;
     VSR_CHECK_EQ(s.encoderPreference, std::string("software"));
+}
+
+VSR_TEST(Settings, PostTranscriptYieldsToLiveTranscript) {
+    Settings s;
+    s.generateTranscriptAfterRecording = true;
+    VSR_CHECK(ShouldRunPostRecordingTranscript(s));
+    s.generateTranscript = true;
+    VSR_CHECK(!ShouldRunPostRecordingTranscript(s));
+    s.generateTranscript = false;
+    s.generateTranscriptAfterRecording = false;
+    VSR_CHECK(!ShouldRunPostRecordingTranscript(s));
 }
 
 VSR_TEST(Settings, EncoderPreferenceFieldParsesAndSerializes) {

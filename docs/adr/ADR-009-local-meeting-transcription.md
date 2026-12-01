@@ -200,3 +200,37 @@ Validation: `--translate-test "你好，世界..." --to en` returned
 `--caption-translate-test` produced the same through `CaptionTranslator`; a real 22 s dev
 recording displayed the Chinese original and English translation in the overlay, captured with
 `PrintWindow` while the desktop was locked.
+
+## Post-recording subtitles addendum (2026-12-01)
+
+Some users do not want any recognition CPU while the meeting runs. A second, opt-in mode now
+generates the subtitle files **after** the recording, from the finalized MP4:
+
+- **Setting**: `generateTranscriptAfterRecording` (Settings → Captions → *Generate subtitles
+  after recording*, off by default). Independent of `generateTranscript`; enabling it still
+  requires at least one audio source and a ready model pack.
+- **Audio path**: `PostTranscriptService` decodes the MP4's first audio stream with the
+  bundled ffmpeg to raw 16 kHz mono PCM (`BuildPcmExtractArguments`), then feeds the same
+  `SpeechSession` (Silero VAD + SenseVoice int8) through `PushAudioBlocking`. The blocking
+  push honors the bounded queue, so an offline feed never drops audio; the live path keeps
+  its non-blocking `PushAudio`. Model load, decode and recognition run on a dedicated
+  below-normal-priority worker after `Stop()`, never during capture.
+- **Mixed audio, no speaker labels**: the saved track is the system + microphone mix, so the
+  two sources cannot be separated after the fact. `TranscriptStore` gained a
+  `speakerLabels=false` mode; post-recording cues have no Them/Me prefixes. Users who need
+  labels use the live transcript.
+- **Both modes on**: the live session already writes `<recording>.srt`/`.txt` at stop, so the
+  post job is not scheduled (current behavior is unchanged; no duplicate pass or `-1` file).
+- **Lifecycle**: the UI queues the job from the result page, suspends it between chunks while
+  a new recording is active, and reports queued/running/done/failed on the result card plus a
+  toast. The queue is in-process; exit cancels the active job and discards the partial
+  journal. A temporary `.pcm` next to the recording is removed on every exit path.
+- **Logging**: `POST_TRANSCRIPT_*` events contain paths, segment counts and timings only;
+  recognized text is never logged (FR-094).
+
+Validation: 127 unit tests pass (settings precedence, no-label SRT/TXT, ffmpeg argument
+builder). `MeetRec --transcribe-recording artifacts/test-speech/overlay2/Recording_20261126_215643.mp4`
+decoded a 25 s recording and wrote 4 cues in 15.9 s with no Them/Me prefixes and no leftover
+`.pcm` file. An integrated `--dev-record-window --audio --post-transcript` run queued and
+executed the job after the MP4 was finalized; the remote test machine's loopback was silent,
+so that run correctly reported "no speech" instead of writing cues.

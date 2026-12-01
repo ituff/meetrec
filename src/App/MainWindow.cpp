@@ -34,6 +34,7 @@
 #include "Application.h"
 #include "CaptionTranslator.h"
 #include "CompressWindow.h"
+#include "PostTranscript.h"
 #include "PreviewPanel.h"
 #include "SettingsWindow.h"
 #include "ToastWindow.h"
@@ -176,6 +177,11 @@ std::wstring ExeDisplayName(const std::wstring& exe) {
 MainWindow::MainWindow(Coordinator& coordinator) : coordinator_(coordinator) {}
 
 MainWindow::~MainWindow() {
+    // Cancels and joins the post-recording subtitle job while the logger is
+    // still configured; a wedged job is detached after a bounded wait.
+    if (postTranscript_ != nullptr) {
+        postTranscript_.reset();
+    }
     if (levelMonitor_ != nullptr) {
         levelMonitor_->Stop();
         levelMonitor_.reset();
@@ -944,7 +950,85 @@ void MainWindow::OnTimer() {
                   false);
     }
     RefreshLevelMonitor();
+    UpdatePostTranscriptStatus(snap);
     UpdateTray();
+}
+
+void MainWindow::EnsurePostTranscriptService() {
+    if (postTranscript_ == nullptr) {
+        postTranscript_ = std::make_unique<PostTranscriptService>();
+    }
+}
+
+void MainWindow::UpdatePostTranscriptStatus(const StatusSnapshot& snap) {
+    if (postTranscript_ == nullptr) return;
+
+    // A new recording wins over background post-processing: the service stops
+    // feeding between chunks until the session is idle again.
+    const bool recordingActive =
+        snap.state == AppState::Preparing || snap.state == AppState::Recording ||
+        snap.state == AppState::Paused || snap.state == AppState::Stopping;
+    postTranscript_->Suspend(recordingActive);
+
+    const std::vector<PostTranscriptResult> completed = postTranscript_->TakeCompleted();
+    for (const PostTranscriptResult& result : completed) {
+        HandlePostTranscriptResult(result);
+    }
+
+    const PostTranscriptService::Status status = postTranscript_->GetStatus();
+    if (!status.running || page_ != Page::Result || resultPath_.empty()) return;
+    if (std::filesystem::path(resultPath_) != status.recording) return;
+
+    const int percent = static_cast<int>(status.progress * 100.0);
+    const std::wstring text = i18n::Format(
+        i18n::Str::ResultSubtitlesRunning, {std::to_wstring(percent)});
+    if (postTranscriptUi_ != PostTranscriptUi::Running || postTranscriptUiText_ != text) {
+        postTranscriptUi_ = PostTranscriptUi::Running;
+        postTranscriptUiText_ = text;
+        InvalidateAll();
+    }
+}
+
+void MainWindow::HandlePostTranscriptResult(const PostTranscriptResult& result) {
+    const bool current =
+        page_ == Page::Result && !resultPath_.empty() &&
+        std::filesystem::path(resultPath_) == result.recording;
+
+    if (result.ok) {
+        if (current) {
+            postTranscriptUi_ = PostTranscriptUi::Done;
+            postTranscriptUiText_ = i18n::Format(
+                i18n::Str::ResultSubtitlesDone, {BaseName(result.srt.wstring())});
+        }
+        if (showNotification_) {
+            ShowToast(i18n::Text(i18n::Str::ToastSubtitlesTitle),
+                      BaseName(result.srt.wstring()),
+                      i18n::Text(i18n::Str::ToastSubtitlesBody), false, false);
+        }
+    } else if (result.noSpeech) {
+        if (current) {
+            postTranscriptUi_ = PostTranscriptUi::NoSpeech;
+            postTranscriptUiText_ = i18n::Text(i18n::Str::ResultSubtitlesNoSpeech);
+        }
+        ShowToast(i18n::Text(i18n::Str::ToastSubtitlesNoSpeechTitle),
+                  BaseName(result.recording.wstring()),
+                  i18n::Text(i18n::Str::ToastSubtitlesNoSpeechBody), true, false);
+    } else {
+        if (current) {
+            postTranscriptUi_ = PostTranscriptUi::Failed;
+            postTranscriptUiText_ = i18n::Text(i18n::Str::ResultSubtitlesFailed);
+        }
+        // The technical reason stays in the log (it may contain paths); the
+        // toast only says where to look.
+        log::Warning("UI", "POST_TRANSCRIPT_FAILED", L"",
+                     L"Post-recording subtitles failed; see the speech log entry.",
+                     {{"recording", WideToUtf8(result.recording.wstring())},
+                      {"detail", WideToUtf8(result.error)}});
+        ShowToast(i18n::Text(i18n::Str::ToastSubtitlesFailedTitle),
+                  BaseName(result.recording.wstring()),
+                  i18n::Text(i18n::Str::ToastSubtitlesFailedBody), true, false);
+    }
+    InvalidateAll();
 }
 
 void MainWindow::ReapStopOperation() {
@@ -1611,6 +1695,18 @@ void MainWindow::DrawResultPage(Gdiplus::Graphics& graphics) {
     } else {
         title = i18n::Text(i18n::Str::RecordingComplete);
         sub = i18n::Text(i18n::Str::ResultSavedHint);
+    }
+    // The post-recording subtitle job is asynchronous; while it runs (and
+    // after it settles) the saved hint is replaced by its status. Recording
+    // errors keep the error text, which is more important.
+    if (!resultHadError_ && !resultTargetLost_ &&
+        postTranscriptUi_ != PostTranscriptUi::None && !postTranscriptUiText_.empty()) {
+        sub = postTranscriptUiText_;
+        if (postTranscriptUi_ == PostTranscriptUi::Failed) {
+            subColor = ui::colors::DangerText();
+        } else if (postTranscriptUi_ == PostTranscriptUi::Done) {
+            subColor = ui::colors::Success();
+        }
     }
     ui::DrawText(graphics, fonts_, title, layout_.resultTitle, ui::FontRole::Big,
                  ui::colors::Text(), ui::Align::Near, ui::VAlign::Center, true);
@@ -2319,6 +2415,7 @@ void MainWindow::LoadSettings() {
     systemAudio_ = settings.recordSystemAudio;
     microphone_ = settings.recordMicrophone;
     generateTranscript_ = settings.generateTranscript;
+    generateTranscriptAfterRecording_ = settings.generateTranscriptAfterRecording;
     showLiveCaptions_ = settings.showLiveCaptions;
     captionFont_ = settings.captionFont;
     captionFontSize_ = settings.captionFontSize;
@@ -2370,6 +2467,7 @@ void MainWindow::ApplySettingsFromStore() {
     systemAudio_ = settings.recordSystemAudio;
     microphone_ = settings.recordMicrophone;
     generateTranscript_ = settings.generateTranscript;
+    generateTranscriptAfterRecording_ = settings.generateTranscriptAfterRecording;
     showLiveCaptions_ = settings.showLiveCaptions;
     captionFont_ = settings.captionFont;
     captionFontSize_ = settings.captionFontSize;
@@ -2429,6 +2527,7 @@ void MainWindow::PersistSettings() {
     settings.recordSystemAudio = systemAudio_;
     settings.recordMicrophone = microphone_;
     settings.generateTranscript = generateTranscript_;
+    settings.generateTranscriptAfterRecording = generateTranscriptAfterRecording_;
     settings.showLiveCaptions = showLiveCaptions_;
     settings.captionFont = captionFont_;
     settings.captionFontSize = captionFontSize_;
@@ -3016,6 +3115,10 @@ void MainWindow::OnStartClicked() {
     request.captureAudio = systemAudio_;
     request.captureMicrophone = microphone_;
     request.generateTranscript = generateTranscript_;
+    // Both options on means the live session writes the transcript; the post
+    // job must not run twice for the same recording.
+    activePostTranscript_ = generateTranscriptAfterRecording_ && !generateTranscript_;
+    request.generateTranscriptAfterRecording = activePostTranscript_;
     request.speechModelDirectory = speechModelDirectory_;
     request.captionFeed = captionFeed_;
     request.transcriptChinese = i18n::CurrentLanguage() == i18n::Language::ZhCn;
@@ -3030,6 +3133,8 @@ void MainWindow::OnStartClicked() {
     }
     PersistSettings();
     lastActiveElapsedMs_ = 0;
+    postTranscriptUi_ = PostTranscriptUi::None;
+    postTranscriptUiText_.clear();
     if (captionFeed_) captionFeed_->Clear();
     auto result = coordinator_.Start(request);
     if (!result) {
@@ -3416,6 +3521,9 @@ void MainWindow::OnResultRecordAgain() {
     resultTargetLost_ = false;
     errorCode_ = ErrorCode::None;
     errorDetail_.clear();
+    activePostTranscript_ = false;
+    postTranscriptUi_ = PostTranscriptUi::None;
+    postTranscriptUiText_.clear();
     thumbnailPending_ = false;
     thumbnailFailed_ = false;
     if (preview_ != nullptr) {
@@ -3517,6 +3625,22 @@ void MainWindow::FinishRecording(const StatusSnapshot& snap) {
     resultErrorCode_ = snap.errorCode;
     resultTargetLost_ = target_ != nullptr &&
                         !window::WindowEnumerator::IsTargetAlive(target_, targetPid_);
+    if (activePostTranscript_ && !emptyRecording && !snap.finalPath.empty() &&
+        std::filesystem::path(path) == std::filesystem::path(snap.finalPath)) {
+        EnsurePostTranscriptService();
+        PostTranscriptRequest postRequest;
+        postRequest.recording = snap.finalPath;
+        postRequest.speechModelDirectory = speechModelDirectory_;
+        postRequest.chinese = i18n::CurrentLanguage() == i18n::Language::ZhCn;
+        postRequest.numThreads = PostTranscriptService::DefaultThreadCount();
+        if (postTranscript_->Enqueue(postRequest)) {
+            postTranscriptUi_ = PostTranscriptUi::Queued;
+            postTranscriptUiText_ = i18n::Text(i18n::Str::ResultSubtitlesQueued);
+            log::Info("UI", "POST_TRANSCRIPT_QUEUED", L"",
+                      L"Queued post-recording subtitle generation.",
+                      {{"recording", WideToUtf8(snap.finalPath)}});
+        }
+    }
     resultThumb_.clear();
     resultThumbWidth_ = 0;
     resultThumbHeight_ = 0;

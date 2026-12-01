@@ -113,13 +113,22 @@ The local transcript is opt-in and separate from the recording pipeline:
 - SenseVoice has **no hotword/phrase boosting**. Names, product names and acronyms are often
   wrong; treat the transcript as a first draft that needs terminology review.
 - Timestamps come from VAD segment boundaries, not native word alignment. Cues are
-  sentence-level (typically 2-15 s); long continuous speech is force-split at 15 s.
+  sentence-level (typically 2-15 s); long continuous speech is force-split at 10 s.
 - A very short noise/music segment can be misrecognized (observed: a 0.9 s segment produced
   Japanese text in an otherwise Chinese meeting). Review short odd cues.
 - The transcript requires **system audio and/or the microphone**. With both sources off, or
   with transcription disabled in Settings, no `.srt`/`.txt` is produced. The two sources are
   recognized separately and labelled "对方/Them" (loopback) and "我/Me" (microphone); with
   speakers, microphone echo produces duplicate lines (use headphones).
+- **Post-recording subtitles** (Settings → Captions → *Generate subtitles after recording*)
+  decode the finalized MP4's audio with ffmpeg instead of using the live tap. The saved track
+  is the mixed system + microphone signal, so these cues have **no Them/Me labels** and no
+  live overlay. The job runs after the meeting (roughly 1/9.5 of the recording duration at the
+  measured RTF), pauses while another recording is active, and temporarily writes a raw
+  16 kHz PCM file next to the recording (deleted when it finishes). Closing MeetRec cancels
+  the job; a crash can leave a `.partial.srt` journal or the temporary `.pcm` behind. If the
+  live transcript is also enabled, the live session writes the files and the post job never
+  runs.
 - The live caption overlay is **sentence-level**: a cue appears after the VAD endpoint and the
   segment decode, typically 0.5-1.5 s after the phrase (continuous speech is force-split after
   at most 10 s). There is no word-by-word interim text.

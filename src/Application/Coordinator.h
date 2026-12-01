@@ -76,6 +76,10 @@ struct StartRecordingRequest {
     // least one audio source; a missing model pack downgrades to a normal
     // recording with a logged warning, never a start failure.
     bool generateTranscript = false;
+    // Post-recording subtitles: when the live transcript is off, the UI runs a
+    // background job over the finalized MP4 after Stop(). The coordinator only
+    // validates that an audio source exists; recognition never runs here.
+    bool generateTranscriptAfterRecording = false;
     std::wstring speechModelDirectory; // empty = <exe>/models/sensevoice
     bool transcriptChinese = true;     // labels inside the generated files
     // Optional live-caption sink owned by the UI; the speech worker pushes

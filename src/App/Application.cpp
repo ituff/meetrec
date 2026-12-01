@@ -40,6 +40,7 @@
 #include "CaptionTranslator.h"
 #include "Localization.h"
 #include "MainWindow.h"
+#include "PostTranscript.h"
 #include "SpeechSelfTest.h"
 #include "Version.h"
 
@@ -548,6 +549,7 @@ int Application::RunDevRecord(int seconds, const std::wstring& presetName,
                               const std::wstring& audioOutputDeviceId,
                               const std::wstring& audioInputDeviceId,
                               bool generateTranscript,
+                              bool postTranscript,
                               const std::wstring& competeFile,
                               std::uint64_t* droppedFramesOut) {
     // T040: command-line development entry point recording the virtual
@@ -635,6 +637,9 @@ int Application::RunDevRecord(int seconds, const std::wstring& presetName,
     // system-only run).
     request.captureMicrophone = captureAudio;
     request.generateTranscript = generateTranscript;
+    // Post-recording subtitles are the alternative to live recognition; when
+    // both are requested the live session wins and writes the transcript.
+    request.generateTranscriptAfterRecording = postTranscript && !generateTranscript;
     request.transcriptChinese = true;
     request.captionFeed = captionFeed;
     request.audioOutputDeviceId = audioOutputDeviceId;
@@ -779,6 +784,32 @@ int Application::RunDevRecord(int seconds, const std::wstring& presetName,
         }
     }
     if (droppedFramesOut != nullptr) *droppedFramesOut = finalSnap.droppedFrames;
+
+    if (request.generateTranscriptAfterRecording) {
+        if (finalSnap.finalPath.empty()) {
+            wprintf(L"[post-transcript] skipped: the recording was not finalized\n");
+        } else {
+            PostTranscriptRequest postRequest;
+            postRequest.recording = finalSnap.finalPath;
+            postRequest.chinese = true;
+            postRequest.numThreads = PostTranscriptService::DefaultThreadCount();
+            wprintf(L"[post-transcript] generating subtitles for %s\n",
+                    finalSnap.finalPath.c_str());
+            const PostTranscriptResult transcript =
+                TranscribeRecording(postRequest);
+            if (!transcript.ok) {
+                wprintf(L"[post-transcript] FAILED: %s\n", transcript.error.c_str());
+                ShutdownRuntime();
+                return 6;
+            }
+            wprintf(L"[post-transcript] segments=%zu elapsed=%lld ms\n",
+                    transcript.segments,
+                    static_cast<long long>(transcript.elapsedMs));
+            wprintf(L"[post-transcript] srt: %s\n", transcript.srt.c_str());
+            wprintf(L"[post-transcript] txt: %s\n", transcript.txt.c_str());
+        }
+    }
+
     ShutdownRuntime();
     return finalSnap.hasError ? 5 : 0;
 }
@@ -965,6 +996,7 @@ int Application::RunDevRecordWindow(int seconds, const std::wstring& presetName,
                                     const std::wstring& audioOutputDeviceId,
                                     const std::wstring& audioInputDeviceId,
                                     bool generateTranscript,
+                                    bool postTranscript,
                                     const std::wstring& competeFile,
                                     std::uint64_t* droppedFramesOut) {
     wprintf(L"[dev-record-window] starting\n");
@@ -1014,8 +1046,8 @@ int Application::RunDevRecordWindow(int seconds, const std::wstring& presetName,
 
     const int code = RunDevRecord(seconds, presetName, outputDir, hwnd, encoderPreference,
                                   captureAudio, backend, audioOutputDeviceId,
-                                  audioInputDeviceId, generateTranscript, competeFile,
-                                  droppedFramesOut);
+                                  audioInputDeviceId, generateTranscript, postTranscript,
+                                  competeFile, droppedFramesOut);
 
     PostMessageW(hwnd, WM_CLOSE, 0, 0);
     WaitForSingleObject(child, 5000);
@@ -1034,8 +1066,8 @@ int Application::RunDevCompete(const std::wstring& competeFile, int seconds,
     fflush(stdout);
     const int baseline = RunDevRecordWindow(seconds, presetName, outputDir,
                                             encoder::EncoderPreference::Auto, false,
-                                            encoder::WriterBackend::Auto, {}, {}, false, {},
-                                            &baselineDrops);
+                                            encoder::WriterBackend::Auto, {}, {}, false,
+                                            false, {}, &baselineDrops);
     if (baseline != 0) {
         wprintf(L"[dev-compete] FAILED: baseline recording returned %d\n", baseline);
         return baseline;
@@ -1046,7 +1078,7 @@ int Application::RunDevCompete(const std::wstring& competeFile, int seconds,
     const int competing = RunDevRecordWindow(seconds, presetName, outputDir,
                                              encoder::EncoderPreference::Auto, false,
                                              encoder::WriterBackend::Auto, {}, {}, false,
-                                             competeFile, &competingDrops);
+                                             false, competeFile, &competingDrops);
     if (competing != 0) {
         wprintf(L"[dev-compete] FAILED: competition recording returned %d\n", competing);
         return competing;
@@ -1196,6 +1228,7 @@ struct DevRecordOptions {
     vsr::encoder::WriterBackend backend = vsr::encoder::WriterBackend::Auto;
     bool audio = false;
     bool transcript = false;
+    bool postTranscript = false;
     std::wstring audioOutId; // empty = Windows default endpoint
     std::wstring audioInId;
 };
@@ -1211,6 +1244,10 @@ DevRecordOptions ParseDevRecordOptions(int argc, wchar_t* argv[]) {
         }
         if (wcscmp(argv[i], L"--transcript") == 0) {
             o.transcript = true;
+            continue;
+        }
+        if (wcscmp(argv[i], L"--post-transcript") == 0) {
+            o.postTranscript = true;
             continue;
         }
         if (i + 1 >= argc) break;
@@ -1300,6 +1337,12 @@ int wmain(int argc, wchar_t* argv[]) {
         return code;
     }
 
+    if (argc >= 3 && wcscmp(argv[1], L"--transcribe-recording") == 0) {
+        const int code = RunTranscribeRecordingTest(argc, argv);
+        if (coInit == S_OK || coInit == S_FALSE) CoUninitialize();
+        return code;
+    }
+
     if (argc >= 2 && wcscmp(argv[1], L"--update-self-test") == 0) {
         const int code = Application::Instance().RunUpdateSelfTest();
         if (coInit == S_OK || coInit == S_FALSE) CoUninitialize();
@@ -1332,7 +1375,8 @@ int wmain(int argc, wchar_t* argv[]) {
         const int code = Application::Instance().RunDevRecord(o.seconds, o.preset, o.outputDir,
                                                               nullptr, o.encoder, o.audio,
                                                               o.backend, o.audioOutId,
-                                                              o.audioInId, o.transcript);
+                                                              o.audioInId, o.transcript,
+                                                              o.postTranscript);
         if (coInit == S_OK || coInit == S_FALSE) CoUninitialize();
         return code;
     }
@@ -1368,7 +1412,8 @@ int wmain(int argc, wchar_t* argv[]) {
                                                                     o.outputDir, o.encoder,
                                                                     o.audio, o.backend,
                                                                     o.audioOutId, o.audioInId,
-                                                                    o.transcript);
+                                                                    o.transcript,
+                                                                    o.postTranscript);
         if (coInit == S_OK || coInit == S_FALSE) CoUninitialize();
         return code;
     }

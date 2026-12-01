@@ -204,8 +204,37 @@ VSR_TEST(TranscriptStore, WritesSrtTxtAndRemovesPartial) {
     std::filesystem::remove_all(dir, ec);
 }
 
-VSR_TEST(TranscriptStore, EmptyRecordingLeavesNoFiles) {
+VSR_TEST(TranscriptStore, OmitsSpeakerLabelsForMixedAudio) {
     using namespace vsr::speech;
+    const std::filesystem::path dir = TempDir(L"meetrec-transcript-mixed");
+    const std::filesystem::path base = dir / L"Recording_mixed";
+
+    TranscriptStore store(true, false);
+    VSR_CHECK(store.OpenPartial(base));
+    TranscriptSegment segment;
+    segment.startUs = 1'000'000;
+    segment.endUs = 2'000'000;
+    segment.microphone = true;
+    segment.text = L"混合音轨不分说话人。";
+    store.Add(segment);
+
+    const TranscriptStore::Written written = store.Finalize(base);
+    VSR_CHECK(!written.srt.empty());
+    VSR_CHECK(!written.txt.empty());
+    const std::string srt = ReadAllBytes(written.srt);
+    const std::string txt = ReadAllBytes(written.txt);
+    VSR_CHECK(srt.find(vsr::WideToUtf8(L"我：")) == std::string::npos);
+    VSR_CHECK(srt.find(vsr::WideToUtf8(L"对方：")) == std::string::npos);
+    VSR_CHECK(srt.find(vsr::WideToUtf8(L"混合音轨不分说话人。")) != std::string::npos);
+    VSR_CHECK(txt.find(vsr::WideToUtf8(L"我：")) == std::string::npos);
+    VSR_CHECK(txt.find(vsr::WideToUtf8(L"[00:00:01] 混合音轨不分说话人。")) !=
+              std::string::npos);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+VSR_TEST(TranscriptStore, EmptyRecordingLeavesNoFiles) {    using namespace vsr::speech;
     const std::filesystem::path dir = TempDir(L"meetrec-transcript-empty");
     const std::filesystem::path base = dir / L"Recording_empty";
     TranscriptStore store(false);

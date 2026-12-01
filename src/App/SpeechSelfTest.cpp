@@ -9,6 +9,7 @@
 #include "BingTranslator.h"
 #include "CaptionTranslator.h"
 #include "ModelDownloader.h"
+#include "PostTranscript.h"
 
 #include <algorithm>
 #include <chrono>
@@ -183,8 +184,100 @@ int RunCaptionTranslateTest(int argc, wchar_t* argv[]) {
     return 1;
 }
 
-int RunSpeechSelfTest(int argc, wchar_t* argv[]) {
+int RunTranscribeRecordingTest(int argc, wchar_t* argv[]) {
     LogConfig logConfig;
+    logConfig.directory = LogDir();
+    Logger::Instance().Configure(logConfig);
+
+    if (argc < 3) {
+        wprintf(L"usage: MeetRec --transcribe-recording <mp4> [--model <dir>] "
+                L"[--out <base>] [--lang zh|en] [--service]\n");
+        return 2;
+    }
+
+    PostTranscriptRequest request;
+    request.recording = argv[2];
+    bool chinese = true;
+    bool useService = false;
+    for (int i = 3; i < argc;) {
+        if (wcscmp(argv[i], L"--service") == 0) {
+            useService = true;
+            ++i;
+            continue;
+        }
+        if (i + 1 >= argc) break;
+        if (wcscmp(argv[i], L"--model") == 0) {
+            request.speechModelDirectory = argv[i + 1];
+        } else if (wcscmp(argv[i], L"--out") == 0) {
+            request.outputBase = argv[i + 1];
+        } else if (wcscmp(argv[i], L"--lang") == 0) {
+            chinese = wcscmp(argv[i + 1], L"en") != 0;
+        }
+        i += 2;
+    }
+    request.chinese = chinese;
+    request.numThreads = PostTranscriptService::DefaultThreadCount();
+
+    const std::filesystem::path outputBase =
+        request.outputBase.empty()
+            ? request.recording.parent_path() / request.recording.stem()
+            : request.outputBase;
+    wprintf(L"[transcribe] %s -> %s\n", request.recording.c_str(), outputBase.c_str());
+
+    PostTranscriptResult result;
+    if (useService) {
+        // Exercises the GUI path: queue + background worker + polled result.
+        PostTranscriptService service;
+        if (!service.Enqueue(request)) {
+            wprintf(L"[transcribe] FAILED: the service rejected the job\n");
+            return 1;
+        }
+        int lastBucket = -1;
+        for (;;) {
+            const std::vector<PostTranscriptResult> completed = service.TakeCompleted();
+            if (!completed.empty()) {
+                result = completed.front();
+                break;
+            }
+            const int percent =
+                static_cast<int>(service.GetStatus().progress * 100.0);
+            const int bucket = percent / 10;
+            if (bucket != lastBucket) {
+                lastBucket = bucket;
+                wprintf(L"\r[transcribe] service %3d%%", percent);
+                fflush(stdout);
+            }
+            Sleep(200);
+        }
+    } else {
+        int lastBucket = -1;
+        result = TranscribeRecording(
+            request, nullptr, nullptr, [&lastBucket](double progress) {
+                const int percent = static_cast<int>(progress * 100.0);
+                const int bucket = percent / 10;
+                if (bucket == lastBucket) return;
+                lastBucket = bucket;
+                wprintf(L"\r[transcribe] feeding %3d%%", percent);
+                fflush(stdout);
+            });
+    }
+    wprintf(L"\n");
+    if (result.cancelled) {
+        wprintf(L"[transcribe] cancelled\n");
+        return 1;
+    }
+    if (!result.ok) {
+        wprintf(L"[transcribe] FAILED: %s\n", result.error.c_str());
+        return 1;
+    }
+    wprintf(L"[transcribe] segments=%zu elapsed=%lld ms\n", result.segments,
+            static_cast<long long>(result.elapsedMs));
+    wprintf(L"[transcribe] srt: %s\n", result.srt.c_str());
+    wprintf(L"[transcribe] txt: %s\n", result.txt.c_str());
+    return 0;
+}
+
+int RunSpeechSelfTest(int argc, wchar_t* argv[]) {    LogConfig logConfig;
     logConfig.directory = LogDir();
     Logger::Instance().Configure(logConfig);
 

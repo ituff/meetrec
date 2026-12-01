@@ -757,6 +757,11 @@ bool Coordinator::PrepareSession(const StartRecordingRequest& request) {
         log::Warning("Coordinator", "SPEECH_AUDIO_REQUIRED", correlationId_,
                      L"Meeting transcription needs system audio or the microphone; "
                      L"recording continues without a transcript.");
+    } else if (request.generateTranscriptAfterRecording &&
+               !(wantSystemAudio || wantMicrophone)) {
+        log::Warning("Coordinator", "POST_SPEECH_AUDIO_REQUIRED", correlationId_,
+                     L"Post-recording subtitles need system audio or the microphone; "
+                     L"recording continues without an audio track to recognize.");
     }
 
     if ((wantSystemAudio || wantMicrophone) && audioRate_ > 0) {

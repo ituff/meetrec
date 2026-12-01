@@ -81,6 +81,9 @@ HDR/H.265/AV1/4K. See [docs/known-limitations.md](docs/known-limitations.md).
   and translation together; only the recognized text is sent online, never audio. Everything
   else runs on this PC. Toggle captions from the footer **CC icon** button (hover for a hint), Settings → Captions,
   the tray menu, or `Ctrl+Alt+S`; font, size, text color and anchor are configurable.
+  A separate **Generate subtitles after recording** option skips recognition during the
+  meeting and transcribes the saved MP4 in the background instead (no speaker labels); when
+  the live transcript is also on, the live session keeps the job.
 - **Window picker** with search, app icons and a **Meeting apps only** filter (Teams, Zoom,
   Tencent Meeting/Wemeet, VooV, DingTalk, Feishu/Lark, WeCom, Webex, Skype, GoToMeeting,
   BlueJeans, Huawei Cloud Meeting, Google Meet in a browser).
@@ -96,7 +99,7 @@ HDR/H.265/AV1/4K. See [docs/known-limitations.md](docs/known-limitations.md).
 - **Keyboard accessible**: Tab/Shift+Tab, Enter/Space, arrow keys on dropdowns, Esc; menus use
   native `TrackPopupMenu` semantics.
 
-## Meeting transcripts and live captions (1.6.1)
+## Meeting transcripts, live captions and post-recording subtitles (1.7.0)
 
 Meeting transcription is opt-in and runs entirely on this PC. The first time it is enabled,
 MeetRec offers to download the ~155 MB speech model with a progress window; an offline model
@@ -132,6 +135,22 @@ anchor changes in Settings.
 After stop, `<recording>.srt` and `<recording>.txt` are written next to the MP4 with
 "Them"/"Me" speaker labels. See the [user manual](docs/user-manual.en.md#step-8-optional-save-a-meeting-transcript)
 for the full walkthrough.
+
+### Subtitles generated after the recording
+
+Settings → Captions also has **Generate subtitles after recording** (off by default). With
+it on and the live transcript off, the meeting is recorded without any speech CPU cost. Once
+the MP4 is finalized, MeetRec decodes its audio track with the bundled ffmpeg and runs the
+same VAD + SenseVoice pipeline on a background worker, writing `<recording>.srt`/`.txt`
+next to the video. The result card shows queued/running/done, and the job pauses between
+chunks whenever a new recording is active, so the meeting always wins.
+
+- The saved audio is the **mixed** system + microphone track, so post-recording cues do not
+  carry "Them"/"Me" labels. Enable the live transcript instead when speaker labels matter.
+- If **Save a meeting transcript while recording** is enabled too, the live session writes
+  the transcript and no second pass runs (current behavior).
+- The job runs in-process: closing MeetRec cancels it and discards the partial journal.
+- `MeetRec --transcribe-recording <mp4>` runs the same path headlessly for QA.
 
 ## Download and run
 
@@ -256,6 +275,8 @@ MeetRec.exe --self-check                 # read-only capability report (support 
 MeetRec.exe --encode-test ...            # full encode-pipeline validation without a driver
 MeetRec.exe --speech-test WAV [--model DIR] [--out BASE]
                                          # run VAD + SenseVoice over a 16-bit PCM WAV
+MeetRec.exe --transcribe-recording MP4 [--model DIR] [--out BASE] [--lang zh|en]
+                                         # post-recording path: ffmpeg decode + transcript
 MeetRec.exe --download-speech-model      # download/install the transcript model (CLI)
 MeetRec.exe --translate-test "TEXT" --to en
                                          # test the free Bing/Edge translation client
@@ -282,10 +303,11 @@ MeetRec.exe --update-window              # open the update window when a check f
 | `--backend ffmpeg\|mf\|auto` | Recording backend; `auto` prefers ffmpeg, falls back to MF |
 | `--audio` | Add system audio (loopback) + microphone, mixed into one AAC track |
 | `--transcript` | With `--audio`: write `<recording>.srt`/`.txt` next to the MP4 |
+| `--post-transcript` | With `--audio`: after stop, decode the MP4 and write `.srt`/`.txt` (ignored when `--transcript` is also set) |
 | `--audio-out/-in <endpoint-id>` | Pin the recorded render/capture endpoints |
 
 Exit codes for `--dev-record`: `0` success · `2` driver/display missing · `3` start rejected ·
-`4` never reached Recording · `5` stopped with error.
+`4` never reached Recording · `5` stopped with error · `6` post-recording subtitles failed.
 
 The default (`--backend auto`) encodes through an **ffmpeg.exe child process** when ffmpeg is
 available (`VSR_FFMPEG_PATH`, the application directory, `PATH`, or `C:\ffmpeg\bin`) and
@@ -401,7 +423,8 @@ Screen Recorder project. See [docs/sample-audit-idd.md](docs/sample-audit-idd.md
   实时字幕。可选**实时翻译**(Bing/Edge 免费接口,目标语言可选),浮层同时显示原文与译文;
   只有识别出的文字会发到在线服务,音频不会上传。其余识别全程本机完成;可用主界面底部的字幕图标
   按钮(悬停显示提示)、托盘菜单或 `Ctrl+Alt+S` 开关字幕;字体、字号、颜色、位置和翻译在
-  「设置 → 字幕」中调整。
+  「设置 → 字幕」中调整。另有**「录制结束后自动生成字幕」**选项:会议期间不做识别,录制
+  完成后再后台转写录像(不标注说话人);与实时转录同时开启时仍由实时转录负责。
 - **窗口选择器**:支持搜索、应用图标,以及**「只看会议应用」筛选**(Teams、Zoom、腾讯会议、
   VooV、钉钉、飞书、企业微信、Webex、Skype、GoToMeeting、BlueJeans、华为云会议、浏览器
   Google Meet)。
@@ -414,7 +437,7 @@ Screen Recorder project. See [docs/sample-audit-idd.md](docs/sample-audit-idd.md
 - **键盘可达**:Tab/Shift+Tab 移动焦点,Enter/Space 激活,方向键操作下拉框,Esc 关闭;
   菜单使用原生 `TrackPopupMenu` 语义。
 
-## 会议转录与实时字幕(1.6.1)
+## 会议转录、实时字幕与录制后字幕(1.7.0)
 
 会议转录默认关闭,识别全程在本机完成。首次开启时程序会提示下载约 155 MB 的语音模型并显示
 进度窗口;离线环境也可单独下载模型包。
@@ -444,6 +467,19 @@ Screen Recorder project. See [docs/sample-audit-idd.md](docs/sample-audit-idd.md
 
 录制结束后会在 MP4 旁生成 `<录制名>.srt` 与 `<录制名>.txt`,按「对方 / 我」标注说话人。
 完整步骤见[使用手册](docs/user-manual.zh.md#第-8-步可选生成会议转录稿)。
+
+### 录制结束后生成字幕
+
+「设置 → 字幕」里还有**「录制结束后自动生成字幕」**(默认关闭)。开启且不开启实时转录时,
+会议录制期间完全不做语音识别;MP4 完成后程序用内置 ffmpeg 解码录像音轨,在后台用同一套
+VAD + SenseVoice 识别并写入 MP4 旁的同名 `.srt`/`.txt`。结果卡显示排队/生成中/完成,
+新录制开始时会暂停后台任务,保证会议优先。
+
+- 录像音轨是系统声音与麦克风的**混合**轨,因此这种字幕没有「对方 / 我」标签;需要区分
+  说话人时请使用实时转录。
+- 若同时开启**「录制时生成本地转录稿」**,由实时会话负责生成,不会再跑第二遍(保持现状)。
+- 任务在进程内运行:退出 MeetRec 会取消任务并清理未完成的 `.partial.srt`。
+- `MeetRec --transcribe-recording <mp4>` 可在命令行跑同一条路径,便于验证。
 
 ## 下载与运行
 
@@ -558,6 +594,8 @@ MeetRec.exe --self-check                 # 只读能力报告(支持/诊断工�
 MeetRec.exe --encode-test ...            # 无驱动的完整编码管线验证
 MeetRec.exe --speech-test WAV [--model DIR] [--out BASE]
                                          # 对 16-bit PCM WAV 跑 VAD + SenseVoice
+MeetRec.exe --transcribe-recording MP4 [--model DIR] [--out BASE] [--lang zh|en]
+                                         # 录制后字幕:ffmpeg 解码录像音轨并识别
 MeetRec.exe --download-speech-model      # 下载并安装会议转录模型（命令行）
 MeetRec.exe --translate-test "TEXT" --to en
                                          # 测试 Bing/Edge 免费翻译客户端
@@ -584,10 +622,11 @@ MeetRec.exe --update-window              # 检查到更新时直接打开更新�
 | `--backend ffmpeg\|mf\|auto` | 录制后端;`auto` 优先 ffmpeg,回退 MF |
 | `--audio` | 加入系统声音(loopback)+ 麦克风,混入一条 AAC 音轨 |
 | `--transcript` | 配合 `--audio`:在 MP4 旁生成 `<录制名>.srt`/`.txt` |
+| `--post-transcript` | 配合 `--audio`:录制结束后解码 MP4 并生成 `.srt`/`.txt`(同时指定 `--transcript` 时以实时转录为准) |
 | `--audio-out/-in <endpoint-id>` | 指定录制回放/捕获端点 |
 
 `--dev-record` 退出码:`0` 成功 · `2` 驱动/显示器不可用 · `3` 启动被拒绝 ·
-`4` 超时未进入录制 · `5` 录制因错误停止。
+`4` 超时未进入录制 · `5` 录制因错误停止 · `6` 录制后字幕生成失败。
 
 默认(`--backend auto`)在 ffmpeg 可用时通过 **ffmpeg.exe 子进程**编码(`VSR_FFMPEG_PATH`、
 应用目录、`PATH` 或 `C:\ffmpeg\bin`),否则通过 Media Foundation sink writer——绕开在部分

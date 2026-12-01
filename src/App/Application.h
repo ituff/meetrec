@@ -40,6 +40,7 @@ public:
                      const std::wstring& audioOutputDeviceId = {},
                      const std::wstring& audioInputDeviceId = {},
                      bool generateTranscript = false,
+                     bool postTranscript = false,
                      const std::wstring& competeFile = {},
                      std::uint64_t* droppedFramesOut = nullptr);
     // Driverless E2E entry: spawns a self-contained animated test window in a
@@ -58,6 +59,7 @@ public:
                            const std::wstring& audioOutputDeviceId = {},
                            const std::wstring& audioInputDeviceId = {},
                            bool generateTranscript = false,
+                           bool postTranscript = false,
                            const std::wstring& competeFile = {},
                            std::uint64_t* droppedFramesOut = nullptr);
     // ADR-007 verification: records a baseline run and then a run with a

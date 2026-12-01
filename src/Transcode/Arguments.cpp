@@ -83,4 +83,17 @@ std::wstring BuildTranscodeArguments(const std::wstring& input,
     return command;
 }
 
+std::wstring BuildPcmExtractArguments(const std::wstring& input,
+                                      const std::wstring& pcmOutput) {
+    std::wstring command;
+    command += L"-hide_banner -loglevel error -nostdin -nostats -y ";
+    command += L"-i " + QuoteArgument(input) + L" ";
+    // A required audio stream makes a video-only recording fail here instead
+    // of producing an empty transcript.
+    command += L"-map 0:a:0 -vn -sn -dn ";
+    command += L"-ac 1 -ar 16000 -c:a pcm_s16le -f s16le ";
+    command += QuoteArgument(pcmOutput);
+    return command;
+}
+
 } // namespace vsr::transcode

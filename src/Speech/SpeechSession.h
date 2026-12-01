@@ -11,6 +11,7 @@
 // a free "Them"/"Me" label and avoids recognizing a mixed stream.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -31,7 +32,14 @@ struct SpeechSessionOptions {
     std::uint32_t sourceSampleRate = 48000;
     bool microphone = false; // capture and recognize the mic source too
     bool chinese = true;     // transcript labels/content language
+    // Include Them/Me speaker prefixes. The live tap separates the two audio
+    // sources, so it keeps them; the post-recording job feeds the mixed file
+    // audio and disables them (the sources cannot be separated there).
+    bool speakerLabels = true;
     int numThreads = 4;      // SenseVoice intra-op threads
+    // Offline feeds keep the queue shallow so a suspended job stops within a
+    // few seconds (the live tap uses the 2-minute default). 0 = default.
+    std::size_t maxQueuedInputs = 0;
     // Optional live-caption sink; finalized cues are pushed while recording.
     std::shared_ptr<CaptionFeed> captions;
 };
@@ -61,6 +69,13 @@ public:
     void PushAudio(bool microphone, const std::int16_t* mono, std::size_t frames,
                    std::int64_t outputTimestampUs);
 
+    // Offline feed (post-recording job): blocks while the bounded queue is
+    // full instead of dropping audio, so a decoded file is recognized in full.
+    // Returns false when the session stopped or `cancel` was set while waiting.
+    bool PushAudioBlocking(bool microphone, const std::int16_t* mono,
+                           std::size_t frames, std::int64_t outputTimestampUs,
+                           const std::atomic<bool>* cancel = nullptr);
+
     // Ordered control messages: pause flushes the in-flight utterance before
     // the boundary; resume starts a new VAD epoch.
     void SetPaused(bool paused);
@@ -74,6 +89,10 @@ public:
 
     // Writes <base>.srt / <base>.txt after Stop(). Safe to call once.
     TranscriptStore::Written Finalize();
+
+    // Stops and deletes the partial journal without writing the final pair
+    // (offline jobs cancelled before completion). Not callable after Finalize.
+    void Discard();
 
     Status GetStatus() const;
 

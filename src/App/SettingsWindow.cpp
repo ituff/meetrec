@@ -394,35 +394,43 @@ void SettingsWindow::UpdateLayout() {
         layout.liveCaptionNote =
             Gdiplus::RectF(contentX + S(30), contentTop + S(118), contentWidth - S(30),
                            S(18));
+        layout.postTranscriptBox =
+            Gdiplus::RectF(contentX, contentTop + S(146), S(18), S(18));
+        layout.postTranscriptLabel =
+            Gdiplus::RectF(contentX + S(30), contentTop + S(144), contentWidth - S(30),
+                           S(22));
+        layout.postTranscriptNote =
+            Gdiplus::RectF(contentX + S(30), contentTop + S(166), contentWidth - S(30),
+                           S(18));
         layout.captionStyleLabel =
-            Gdiplus::RectF(contentX, contentTop + S(146), contentWidth, S(18));
+            Gdiplus::RectF(contentX, contentTop + S(196), contentWidth, S(18));
         layout.captionFontLabel =
-            Gdiplus::RectF(contentX, contentTop + S(170), S(190), S(18));
+            Gdiplus::RectF(contentX, contentTop + S(220), S(190), S(18));
         layout.captionFontField =
-            Gdiplus::RectF(contentX, contentTop + S(188), S(190), S(34));
+            Gdiplus::RectF(contentX, contentTop + S(238), S(190), S(34));
         layout.captionSizeLabel =
-            Gdiplus::RectF(contentX + S(210), contentTop + S(170), S(90), S(18));
+            Gdiplus::RectF(contentX + S(210), contentTop + S(220), S(90), S(18));
         layout.captionSizeField =
-            Gdiplus::RectF(contentX + S(210), contentTop + S(188), S(90), S(34));
+            Gdiplus::RectF(contentX + S(210), contentTop + S(238), S(90), S(34));
         layout.captionColorLabel =
-            Gdiplus::RectF(contentX, contentTop + S(228), S(190), S(18));
+            Gdiplus::RectF(contentX, contentTop + S(278), S(190), S(18));
         layout.captionColorField =
-            Gdiplus::RectF(contentX, contentTop + S(246), S(190), S(34));
+            Gdiplus::RectF(contentX, contentTop + S(296), S(190), S(34));
         layout.captionPositionLabel =
-            Gdiplus::RectF(contentX + S(210), contentTop + S(228), S(160), S(18));
+            Gdiplus::RectF(contentX + S(210), contentTop + S(278), S(160), S(18));
         layout.captionPositionField =
-            Gdiplus::RectF(contentX + S(210), contentTop + S(246), S(160), S(34));
+            Gdiplus::RectF(contentX + S(210), contentTop + S(296), S(160), S(34));
         layout.translationBox =
-            Gdiplus::RectF(contentX, contentTop + S(294), S(18), S(18));
+            Gdiplus::RectF(contentX, contentTop + S(344), S(18), S(18));
         layout.translationLabel =
-            Gdiplus::RectF(contentX + S(30), contentTop + S(292), contentWidth - S(30),
+            Gdiplus::RectF(contentX + S(30), contentTop + S(342), contentWidth - S(30),
                            S(22));
         layout.translationLanguageLabel =
-            Gdiplus::RectF(contentX, contentTop + S(324), S(200), S(18));
+            Gdiplus::RectF(contentX, contentTop + S(374), S(200), S(18));
         layout.translationLanguageField =
-            Gdiplus::RectF(contentX, contentTop + S(344), S(220), S(34));
+            Gdiplus::RectF(contentX, contentTop + S(394), S(220), S(34));
         layout.translationNote =
-            Gdiplus::RectF(contentX, contentTop + S(386), contentWidth, S(48));
+            Gdiplus::RectF(contentX, contentTop + S(436), contentWidth, S(48));
     } else if (page_ == Page::Recording) {
         layout.recordingHint = Gdiplus::RectF(contentX, contentTop, contentWidth, S(40));
         layout.qualityLabel =
@@ -539,6 +547,11 @@ void SettingsWindow::BuildHits() {
             Gdiplus::RectF(layout_.liveCaptionBox.X, layout_.liveCaptionBox.Y,
                            layout_.liveCaptionLabel.GetRight() - layout_.liveCaptionBox.X,
                            layout_.liveCaptionBox.Height));
+        add(Hit::PostTranscript,
+            Gdiplus::RectF(layout_.postTranscriptBox.X, layout_.postTranscriptBox.Y,
+                           layout_.postTranscriptLabel.GetRight() -
+                               layout_.postTranscriptBox.X,
+                           layout_.postTranscriptBox.Height));
         if (!speechModelReady_) add(Hit::DownloadModel, layout_.modelDownloadButton);
         add(Hit::CaptionFont, layout_.captionFontField);
         add(Hit::CaptionSize, layout_.captionSizeField);
@@ -668,6 +681,7 @@ void SettingsWindow::Activate(Hit id) {
             ShowCaptionPositionMenu();
             break;
         case Hit::DownloadModel:
+            pendingModelEnable_ = PendingModelEnable::Transcript;
             ShowModelDownload();
             break;
         case Hit::Translation:
@@ -701,11 +715,42 @@ void SettingsWindow::Activate(Hit id) {
                         hwnd_, i18n::Text(i18n::Str::ModelDownloadPromptBody),
                         i18n::Text(i18n::Str::ModelDownloadPromptTitle),
                         MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
-                    if (choice == IDYES) ShowModelDownload();
+                    if (choice == IDYES) {
+                        pendingModelEnable_ = PendingModelEnable::Transcript;
+                        ShowModelDownload();
+                    }
                     break;
                 }
             }
             settings_.generateTranscript = enabling;
+            SaveAndNotify();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            break;
+        }
+        case Hit::PostTranscript: {
+            const bool enabling = !settings_.generateTranscriptAfterRecording;
+            if (enabling) {
+                if (!settings_.recordSystemAudio && !settings_.recordMicrophone) {
+                    MessageBoxW(hwnd_,
+                                i18n::Text(i18n::Str::SettingsTranscriptAudioRequired),
+                                i18n::Text(i18n::Str::SettingsPostTranscript),
+                                MB_OK | MB_ICONINFORMATION);
+                    break;
+                }
+                RefreshSpeechModelStatus();
+                if (!speechModelReady_) {
+                    const int choice = MessageBoxW(
+                        hwnd_, i18n::Text(i18n::Str::ModelDownloadPromptBody),
+                        i18n::Text(i18n::Str::ModelDownloadPromptTitle),
+                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
+                    if (choice == IDYES) {
+                        pendingModelEnable_ = PendingModelEnable::PostTranscript;
+                        ShowModelDownload();
+                    }
+                    break;
+                }
+            }
+            settings_.generateTranscriptAfterRecording = enabling;
             SaveAndNotify();
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
@@ -974,7 +1019,14 @@ void SettingsWindow::ShowModelDownload() {
         hwnd_, [this](const ModelInstallResult& result) {
             RefreshSpeechModelStatus();
             if (result.ok) {
-                settings_.generateTranscript = true;
+                // Enable only the option that started the download: the
+                // transcript and post-recording rows share the same model.
+                if (pendingModelEnable_ == PendingModelEnable::Transcript) {
+                    settings_.generateTranscript = true;
+                } else if (pendingModelEnable_ == PendingModelEnable::PostTranscript) {
+                    settings_.generateTranscriptAfterRecording = true;
+                }
+                pendingModelEnable_ = PendingModelEnable::None;
                 SaveAndNotify();
             }
             if (hwnd_ != nullptr) InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1641,6 +1693,13 @@ void SettingsWindow::DrawCaptions(Gdiplus::Graphics& graphics) {
                  settings_.generateTranscript);
     ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::SettingsLiveCaptionsNote),
                  layout_.liveCaptionNote, ui::FontRole::Small,
+                 ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center, true);
+
+    DrawCheckRow(graphics, layout_.postTranscriptBox, layout_.postTranscriptLabel,
+                 i18n::Text(i18n::Str::SettingsPostTranscript),
+                 settings_.generateTranscriptAfterRecording, Hit::PostTranscript);
+    ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::SettingsPostTranscriptNote),
+                 layout_.postTranscriptNote, ui::FontRole::Small,
                  ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center, true);
 
     ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::SettingsCaptionStyle),

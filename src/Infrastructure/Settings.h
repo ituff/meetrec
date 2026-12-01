@@ -52,6 +52,12 @@ struct Settings {
     // the local SenseVoice int8 pack and write <recording>.srt/.txt. Off by
     // default because it needs the separately distributed model pack.
     bool generateTranscript = false;
+    // Post-recording subtitles: after the MP4 is finalized, decode its mixed
+    // audio track and recognize it in a background job. This trades speaker
+    // labels for zero CPU cost while the meeting is recorded. Ignored when
+    // generateTranscript is on: the live session already writes the same
+    // files, and keeping both enabled must not run the job twice.
+    bool generateTranscriptAfterRecording = false;
     // Show the live caption overlay while a transcript-enabled recording is
     // active. Requires generateTranscript.
     bool showLiveCaptions = true;
@@ -112,5 +118,12 @@ private:
     std::filesystem::path path_;
     json::Value unknown_;
 };
+
+// The post-recording subtitle job runs only when the live transcript is off:
+// with both options enabled the live session already writes <recording>.srt
+// and <recording>.txt, so the post job would duplicate work and files.
+inline bool ShouldRunPostRecordingTranscript(const Settings& settings) noexcept {
+    return settings.generateTranscriptAfterRecording && !settings.generateTranscript;
+}
 
 } // namespace vsr

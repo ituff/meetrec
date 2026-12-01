@@ -1,6 +1,6 @@
 # MeetRec User Manual
 
-> Applies to: MeetRec 1.6.1 · Windows 10 2004+ x64 / Windows 11 x64
+> Applies to: MeetRec 1.7.0 · Windows 10 2004+ x64 / Windows 11 x64
 > A step-by-step, illustrated guide to everyday use; this manual will also be published to the
 > GitHub Wiki once the repository goes public.
 
@@ -175,7 +175,7 @@ The result card shows file name, duration, size and path, with three actions:
 
 ### Step 8 (optional): Save a meeting transcript
 
-1. Enable **Settings → Captions → Save a meeting transcript**. At least one audio source
+1. Enable **Settings → Captions → Save a meeting transcript while recording**. At least one audio source
    (system audio or microphone) must be enabled. The first time, MeetRec asks whether to
    download the speech model (~155 MB); choosing Yes shows download/verify/extract progress
    with a Cancel button. The model is installed into `models\sensevoice\` next to the app
@@ -193,6 +193,17 @@ The result card shows file name, duration, size and path, with three actions:
 3. Record normally. After stop, `<recording>.srt` (subtitles) and `<recording>.txt` (plain
    transcript) are written next to the MP4, labelled "Them" (system audio) and "Me"
    (microphone).
+
+**Prefer no recognition during the meeting?** Enable
+**Settings → Captions → Generate subtitles after recording**. MeetRec then records without
+the speech worker and, once the MP4 is finalized, decodes its audio track and writes
+`<recording>.srt`/`.txt` in the background. The result card shows queued/running/done, and the
+job pauses while a new recording is active.
+
+- The saved audio is the mixed system + microphone track, so these cues have **no "Them"/"Me"
+  labels**; use the live transcript when speaker labels matter.
+- With both options enabled, the live transcript keeps the job and no second pass runs.
+- Closing MeetRec cancels an unfinished job and discards its `.partial.srt` journal.
 
 ![Caption settings](images/ui-captions-settings.png)
 
@@ -309,7 +320,7 @@ Open *⋯ More → Settings...* from the main window header. Five pages:
 | **General** | UI language (system / 简体中文 / English), automatic update checks, tray behavior |
 | **Audio** | Level meter and default device related options |
 | **Recording** | Save location, file name format, encoder (Automatic / Hardware GPU / Software), post-recording actions (show completion notification / auto-open folder / minimize to tray) |
-| **Captions** | Save a meeting transcript (downloads the model on first use), show live captions while recording, caption style (font / size / color / position), live translation and target language |
+| **Captions** | Save a meeting transcript while recording (downloads the model on first use), generate subtitles after recording, show live captions while recording, caption style (font / size / color / position), live translation and target language |
 | **About** | Version, author and project links |
 
 Encoder modes:

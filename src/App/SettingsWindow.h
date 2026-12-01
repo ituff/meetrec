@@ -34,6 +34,11 @@ public:
     HWND Hwnd() const noexcept { return hwnd_; }
 
 private:
+    // Which option should turn on when a model download completes. The same
+    // download serves the live transcript and the post-recording job; the
+    // generic download button belongs to the transcript row.
+    enum class PendingModelEnable { None, Transcript, PostTranscript };
+
     enum class Hit {
         None,
         CloseButton,
@@ -50,6 +55,7 @@ private:
         AutoUpdate,
         Language,
         Transcript,
+        PostTranscript,
         LiveCaptions,
         CaptionFont,
         CaptionSize,
@@ -109,6 +115,9 @@ private:
         Gdiplus::RectF transcriptLabel;
         Gdiplus::RectF transcriptNote;
         Gdiplus::RectF modelDownloadButton;
+        Gdiplus::RectF postTranscriptBox;
+        Gdiplus::RectF postTranscriptLabel;
+        Gdiplus::RectF postTranscriptNote;
         Gdiplus::RectF liveCaptionBox;
         Gdiplus::RectF liveCaptionLabel;
         Gdiplus::RectF liveCaptionNote;
@@ -231,6 +240,7 @@ private:
     Layout layout_;
     bool speechModelReady_ = false;
     std::wstring speechModelDirectory_;
+    PendingModelEnable pendingModelEnable_ = PendingModelEnable::None;
     std::vector<HitTarget> hits_;
     Hit hover_ = Hit::None;
     Hit pressed_ = Hit::None;

@@ -28,4 +28,10 @@ std::wstring BuildTranscodeArguments(const std::wstring& input,
                                      double sourceFrameRate,
                                      VideoEncoder encoder = VideoEncoder::X264);
 
+// Decodes the first audio stream to raw 16-bit mono PCM at 16 kHz (the speech
+// model's input rate). The post-recording subtitle job feeds this file to the
+// speech session, so no player/container support is needed on our side.
+std::wstring BuildPcmExtractArguments(const std::wstring& input,
+                                      const std::wstring& pcmOutput);
+
 } // namespace vsr::transcode

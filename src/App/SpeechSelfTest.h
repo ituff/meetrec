@@ -11,6 +11,12 @@ namespace vsr::app {
 // argv: --speech-test <wav> [--model <dir>] [--out <base>]
 int RunSpeechSelfTest(int argc, wchar_t* argv[]);
 
+// Full post-recording path: decode an existing MP4's audio with ffmpeg and
+// write <base>.srt/.txt through the same VAD + SenseVoice session.
+// argv: --transcribe-recording <mp4> [--model <dir>] [--out <base>] [--lang zh|en]
+//       [--service]  (queue through PostTranscriptService instead of the one-shot)
+int RunTranscribeRecordingTest(int argc, wchar_t* argv[]);
+
 // Downloads and installs the pinned speech model with console progress.
 // Used by support/QA and by `--download-speech-model`.
 int RunSpeechModelDownload();

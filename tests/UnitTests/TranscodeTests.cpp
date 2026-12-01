@@ -159,6 +159,17 @@ VSR_TEST(Transcode, ArgumentsUseScreenRecipeAndSourceResolution) {
               std::wstring::npos);
 }
 
+VSR_TEST(Transcode, PcmExtractArgumentsTargetSpeechRate) {
+    const std::wstring args =
+        BuildPcmExtractArguments(L"C:\\videos\\meeting.mp4", L"C:\\videos\\meeting.pcm");
+    VSR_CHECK(args.find(L"-map 0:a:0 ") != std::wstring::npos);
+    VSR_CHECK(args.find(L"-vn") != std::wstring::npos);
+    VSR_CHECK(args.find(L"-ac 1 -ar 16000") != std::wstring::npos);
+    VSR_CHECK(args.find(L"-c:a pcm_s16le -f s16le") != std::wstring::npos);
+    VSR_CHECK(args.find(L"\"C:\\videos\\meeting.mp4\"") != std::wstring::npos);
+    VSR_CHECK(args.find(L"\"C:\\videos\\meeting.pcm\"") != std::wstring::npos);
+}
+
 VSR_TEST(Transcode, ArgumentsScaleDownButNeverUp) {
     const EncodeOptions options = OptionsForQuality(Quality::Standard);
     const std::wstring down = BuildTranscodeArguments(

@@ -37,6 +37,8 @@ class WindowPicker;
 class ToastWindow;
 class CompressWindow;
 class UpdateWindow;
+class PostTranscriptService;
+struct PostTranscriptResult;
 
 class MainWindow {
 public:
@@ -66,6 +68,11 @@ public:
 
 private:
     enum class Page { Main, Result, Error };
+
+    // Inline Result-page status for the post-recording subtitle job. The job
+    // is asynchronous, so the page reports queued/running/done in place of the
+    // generic "saved" hint until it settles.
+    enum class PostTranscriptUi { None, Queued, Running, Done, NoSpeech, Failed };
 
     enum class Hit {
         None,
@@ -293,6 +300,9 @@ private:
     void StartPreviewForTarget();
     void RequestThumbnail(HWND target);
     void FinishRecording(const StatusSnapshot& snap);
+    void EnsurePostTranscriptService();
+    void UpdatePostTranscriptStatus(const StatusSnapshot& snap);
+    void HandlePostTranscriptResult(const PostTranscriptResult& result);
 
     static bool CaptureWindowThumbnail(HWND window, std::vector<std::uint8_t>& outBgra,
                                        UINT& outWidth, UINT& outHeight);
@@ -346,6 +356,15 @@ private:
     bool systemAudio_ = false;
     bool microphone_ = false;
     bool generateTranscript_ = false;
+    bool generateTranscriptAfterRecording_ = false;
+    // Snapshot of the transcript mode actually used by the active recording.
+    // Settings can change while recording; the stop path must follow the mode
+    // the session started with. When both options were on, the live session
+    // owns the transcript and the post job stays off.
+    bool activePostTranscript_ = false;
+    std::unique_ptr<PostTranscriptService> postTranscript_;
+    PostTranscriptUi postTranscriptUi_ = PostTranscriptUi::None;
+    std::wstring postTranscriptUiText_;
     bool showLiveCaptions_ = true;
     std::string captionFont_ = "yahei";
     int captionFontSize_ = 22;

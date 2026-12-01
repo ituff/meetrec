@@ -53,7 +53,7 @@ struct SpeechSession::Impl {
         : options(options_),
           systemResampler(options.sourceSampleRate, kOutputSampleRate),
           microphoneResampler(options.sourceSampleRate, kOutputSampleRate),
-          store(options.chinese) {}
+          store(options.chinese, options.speakerLabels) {}
 
     SpeechSessionOptions options;
     SpeechResampler systemResampler;
@@ -66,6 +66,8 @@ struct SpeechSession::Impl {
     std::thread worker;
     mutable std::mutex mutex;
     std::condition_variable cv;
+    // Wakes an offline feeder (PushAudioBlocking) when the queue has room.
+    std::condition_variable cvSpace;
     mutable std::condition_variable readyCv;
     std::deque<Input> queue;
     std::atomic<bool> stopping{false};
@@ -146,6 +148,7 @@ bool SpeechSession::Impl::LoadModels() {
               {{"loadMs", std::to_string(static_cast<long long>(loadMs))},
                {"threads", std::to_string(options.numThreads)},
                {"microphone", options.microphone ? "1" : "0"},
+               {"speakerLabels", options.speakerLabels ? "1" : "0"},
                {"model", WideToUtf8(options.model.model.wstring())},
                {"partialJournal", partialOpened ? "1" : "0"}});
     return true;
@@ -297,6 +300,7 @@ void SpeechSession::Impl::WorkerLoop() {
             input = std::move(queue.front());
             queue.pop_front();
         }
+        cvSpace.notify_all();
 
         if (stopping.load(std::memory_order_acquire) && input.kind != Input::Kind::Audio) {
             continue; // controls after stop are meaningless
@@ -328,6 +332,7 @@ void SpeechSession::Impl::WorkerLoop() {
 void SpeechSession::Impl::Shutdown() {
     stopping.store(true, std::memory_order_release);
     cv.notify_all();
+    cvSpace.notify_all();
     if (worker.joinable()) worker.join();
 }
 
@@ -383,6 +388,39 @@ void SpeechSession::PushAudio(bool microphone, const std::int16_t* mono,
     impl_->cv.notify_one();
 }
 
+bool SpeechSession::PushAudioBlocking(bool microphone, const std::int16_t* mono,
+                                      std::size_t frames,
+                                      std::int64_t outputTimestampUs,
+                                      const std::atomic<bool>* cancel) {
+    if (impl_ == nullptr || mono == nullptr || frames == 0) return false;
+    if (impl_->stopping.load(std::memory_order_acquire)) return false;
+
+    Impl::Input input;
+    input.kind = Impl::Input::Kind::Audio;
+    input.microphone = microphone;
+    input.timestampUs = outputTimestampUs;
+    input.samples.assign(mono, mono + frames);
+
+    std::unique_lock<std::mutex> lock(impl_->mutex);
+    const std::size_t queueLimit =
+        impl_->options.maxQueuedInputs == 0 ? kMaxQueuedInputs
+                                            : impl_->options.maxQueuedInputs;
+    for (;;) {
+        if (impl_->stopping.load(std::memory_order_acquire) ||
+            (cancel != nullptr && cancel->load(std::memory_order_acquire))) {
+            return false;
+        }
+        if (impl_->queue.size() < queueLimit) break;
+        // The worker decodes a long utterance without popping; the timed wait
+        // keeps cancellation responsive even though only the worker signals
+        // space.
+        impl_->cvSpace.wait_for(lock, std::chrono::milliseconds(200));
+    }
+    impl_->queue.push_back(std::move(input));
+    impl_->cv.notify_one();
+    return true;
+}
+
 void SpeechSession::SetPaused(bool paused) {
     if (impl_ == nullptr) return;
     const bool previous = impl_->pauseRequested.exchange(paused, std::memory_order_acq_rel);
@@ -409,6 +447,19 @@ bool SpeechSession::WaitForReady(int timeoutMs) const {
 
 void SpeechSession::Stop() {
     if (impl_ != nullptr) impl_->Shutdown();
+}
+
+void SpeechSession::Discard() {
+    if (impl_ == nullptr) return;
+    impl_->Shutdown();
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->transcriptFinalized) return;
+        impl_->transcriptFinalized = true;
+    }
+    impl_->store.Discard();
+    log::Info("Speech", "SPEECH_TRANSCRIPT_DISCARDED", L"",
+              L"The partial transcript journal was discarded.");
 }
 
 TranscriptStore::Written SpeechSession::Finalize() {

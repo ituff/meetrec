@@ -30,7 +30,10 @@ public:
         std::filesystem::path txt;
     };
 
-    explicit TranscriptStore(bool chinese);
+    // `speakerLabels` prefixes every cue with Them/Me (live transcript). The
+    // post-recording job decodes the mixed audio track, where the two sources
+    // can no longer be separated, so it disables the labels.
+    explicit TranscriptStore(bool chinese, bool speakerLabels = true);
 
     TranscriptStore(const TranscriptStore&) = delete;
     TranscriptStore& operator=(const TranscriptStore&) = delete;
@@ -54,15 +57,20 @@ public:
     // crash recovery (used when the recording ends abnormally).
     void Abandon();
 
+    // Closes and deletes the partial journal without writing the final pair
+    // (used when an offline job is cancelled before it can finish).
+    void Discard();
+
 private:
     void ClosePartial();
     bool WriteCueToPartial(const TranscriptSegment& segment, std::size_t index);
     static std::wstring BuildSrtBody(const std::vector<TranscriptSegment>& segments,
-                                     bool chinese);
+                                     bool chinese, bool speakerLabels);
     static std::wstring BuildTxtBody(const std::vector<TranscriptSegment>& segments,
-                                     bool chinese);
+                                     bool chinese, bool speakerLabels);
 
     bool chinese_;
+    bool speakerLabels_;
     std::vector<TranscriptSegment> segments_;
     std::filesystem::path partialPath_;
     std::ofstream partial_;

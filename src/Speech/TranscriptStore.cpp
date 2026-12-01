@@ -75,10 +75,12 @@ std::int64_t ClampEnd(const TranscriptSegment& segment) {
 }
 
 std::wstring BuildCueText(const TranscriptSegment& segment, bool chinese,
-                          std::size_t index) {
+                          bool speakerLabels, std::size_t index) {
     std::wstring text = SanitizeTranscriptText(segment.text);
     if (text.empty()) return {};
-    text = SpeakerPrefix(segment.microphone, chinese) + text;
+    if (speakerLabels) {
+        text = SpeakerPrefix(segment.microphone, chinese) + text;
+    }
 
     std::vector<std::wstring> lines = WrapSubtitleText(text);
     if (lines.empty()) return {};
@@ -100,7 +102,8 @@ std::wstring BuildCueText(const TranscriptSegment& segment, bool chinese,
 
 } // namespace
 
-TranscriptStore::TranscriptStore(bool chinese) : chinese_(chinese) {}
+TranscriptStore::TranscriptStore(bool chinese, bool speakerLabels)
+    : chinese_(chinese), speakerLabels_(speakerLabels) {}
 
 bool TranscriptStore::OpenPartial(const std::filesystem::path& basePath) {
     ClosePartial();
@@ -137,7 +140,7 @@ void TranscriptStore::Add(TranscriptSegment segment) {
 
 bool TranscriptStore::WriteCueToPartial(const TranscriptSegment& segment,
                                         std::size_t index) {
-    const std::wstring cue = BuildCueText(segment, chinese_, index);
+    const std::wstring cue = BuildCueText(segment, chinese_, speakerLabels_, index);
     if (cue.empty()) return true;
     const std::string utf8 = WideToUtf8(cue);
     partial_.write(utf8.data(), static_cast<std::streamsize>(utf8.size()));
@@ -153,11 +156,11 @@ void TranscriptStore::ClosePartial() {
 }
 
 std::wstring TranscriptStore::BuildSrtBody(
-    const std::vector<TranscriptSegment>& segments, bool chinese) {
+    const std::vector<TranscriptSegment>& segments, bool chinese, bool speakerLabels) {
     std::wstring body;
     std::size_t index = 1;
     for (const TranscriptSegment& segment : segments) {
-        const std::wstring cue = BuildCueText(segment, chinese, index);
+        const std::wstring cue = BuildCueText(segment, chinese, speakerLabels, index);
         if (cue.empty()) continue;
         body += cue;
         ++index;
@@ -166,14 +169,16 @@ std::wstring TranscriptStore::BuildSrtBody(
 }
 
 std::wstring TranscriptStore::BuildTxtBody(
-    const std::vector<TranscriptSegment>& segments, bool chinese) {
+    const std::vector<TranscriptSegment>& segments, bool chinese, bool speakerLabels) {
     std::wstring body;
     for (const TranscriptSegment& segment : segments) {
         const std::wstring text = SanitizeTranscriptText(segment.text);
         if (text.empty()) continue;
         body += FormatTranscriptClock(segment.startUs);
         body += L" ";
-        body += SpeakerPrefix(segment.microphone, chinese);
+        if (speakerLabels) {
+            body += SpeakerPrefix(segment.microphone, chinese);
+        }
         body += text;
         body += L"\r\n";
     }
@@ -196,8 +201,8 @@ TranscriptStore::Written TranscriptStore::Finalize(
     const std::filesystem::path base = ChooseBase(basePath);
     const std::filesystem::path srtPath = WithSuffix(base, L".srt");
     const std::filesystem::path txtPath = WithSuffix(base, L".txt");
-    const std::wstring srt = BuildSrtBody(segments_, chinese_);
-    const std::wstring txt = BuildTxtBody(segments_, chinese_);
+    const std::wstring srt = BuildSrtBody(segments_, chinese_, speakerLabels_);
+    const std::wstring txt = BuildTxtBody(segments_, chinese_, speakerLabels_);
 
     if (WriteUtf8(srtPath, srt)) written.srt = srtPath;
     if (WriteUtf8(txtPath, txt)) written.txt = txtPath;
@@ -212,6 +217,16 @@ TranscriptStore::Written TranscriptStore::Finalize(
 
 void TranscriptStore::Abandon() {
     ClosePartial();
+}
+
+void TranscriptStore::Discard() {
+    ClosePartial();
+    if (!partialPath_.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(partialPath_, ec);
+        partialPath_.clear();
+    }
+    segments_.clear();
 }
 
 } // namespace vsr::speech
