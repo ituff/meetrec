@@ -87,9 +87,38 @@ if (-not $downloadOk) { throw "Could not obtain $asset" }
 if (Test-Path $extractedRoot) { Remove-Item -Recurse -Force $extractedRoot }
 New-Item -ItemType Directory -Force -Path $extractedRoot | Out-Null
 $tar = Join-Path $env:SystemRoot "System32\tar.exe"
-Write-Host "Extracting $asset"
-& $tar -xjf $download -C $extractedRoot
-if ($LASTEXITCODE -ne 0) { throw "tar.exe failed with exit code $LASTEXITCODE" }
+$sevenZip = Join-Path ${env:ProgramFiles} "7-Zip\7z.exe"
+if (-not (Test-Path $sevenZip)) {
+    $sevenZip = Join-Path ${env:ProgramFiles(x86)} "7-Zip\7z.exe"
+}
+if (Test-Path $sevenZip) {
+    Write-Host "Extracting $asset with 7-Zip"
+    & $sevenZip x $download "-o$extractedRoot" -y
+    if ($LASTEXITCODE -ne 0) { throw "7z.exe failed with exit code $LASTEXITCODE" }
+    $innerTar = Join-Path $extractedRoot ([IO.Path]::GetFileNameWithoutExtension($download))
+    & $sevenZip x $innerTar "-o$extractedRoot" -y
+    if ($LASTEXITCODE -ne 0) { throw "7z.exe failed with exit code $LASTEXITCODE" }
+    Remove-Item $innerTar -Force
+} else {
+    Write-Host "Extracting $asset"
+    # bsdtar can block forever on an inherited stdin or an overwrite prompt.
+    # Close stdin and give the child a hard deadline so a bad archive fails the
+    # build instead of consuming the whole job timeout.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $tar
+    $psi.Arguments = "-xjf `"$download`" -C `"$extractedRoot`""
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $extract = [System.Diagnostics.Process]::Start($psi)
+    $extract.StandardInput.Close()
+    if (-not $extract.WaitForExit(600000)) {
+        try { $extract.Kill() } catch { }
+        throw "tar.exe timed out extracting $asset"
+    }
+    $exitCode = $extract.ExitCode
+    $extract.Dispose()
+    if ($exitCode -ne 0) { throw "tar.exe failed with exit code $exitCode" }
+}
 if (-not (Test-Path $packageDir)) {
     throw "Expected extracted folder missing: $packageDir"
 }

@@ -84,6 +84,7 @@ jobs:
 
       - name: Build Release (x64)
         shell: pwsh
+        timeout-minutes: 60
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Configuration Release
 
       - name: Run unit tests (Release)
