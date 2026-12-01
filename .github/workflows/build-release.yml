@@ -27,7 +27,10 @@ jobs:
   build:
     name: Windows x64 Release
     runs-on: windows-2022
-    timeout-minutes: 45
+    # A cold Release build (app + unit tests + MediaValidator) takes close to
+    # the old 45-minute limit on a hosted runner; leave room for tests,
+    # packaging and the release upload.
+    timeout-minutes: 120
     steps:
       - name: Checkout
         uses: actions/checkout@v4
