@@ -58,6 +58,11 @@ MeetRec 是会议与演示的窗口录制器：选择一个应用窗口，录成
 - 源码 / 构建提供方：<https://github.com/BtbN/FFmpeg-Builds>
 - MeetRec 以独立子进程 + 管道方式调用 ffmpeg，不链接 FFmpeg 库。
 
+## 许可
+
+MeetRec 是自由软件，以 GNU 通用公共许可证第 3 版（GPL-3.0）发布，全文见包内 `LICENSE.txt`；
+`licenses/` 目录为第三方组件的许可证与来源说明。
+
 ## 会议转录（可选，P1）
 
 在「设置 → 字幕 → 录制时生成本地转录稿」中开启；首次开启会提示下载语音模型（带进度条，
@@ -84,7 +89,7 @@ If recording uses too much CPU, set **Settings → Recording → Encoder → Har
 
 Requirements: Windows 10 2004+ x64 or Windows 11 x64; Direct3D 11 GPU. There is no 32-bit build; 32-bit Windows 10 and ARM64 are not supported. Windows 10 reached end of regular support on 2025-10-14.
 
-Settings/logs: `%LOCALAPPDATA%\VirtualScreenRecorder`. Default recordings go to the user's Videos folder (the exact path is shown in the app). The build is not code-signed; SmartScreen may warn about an unknown publisher. See `licenses/` for the bundled FFmpeg GPLv3 license and exact source revision.
+Settings/logs: `%LOCALAPPDATA%\VirtualScreenRecorder`. Default recordings go to the user's Videos folder (the exact path is shown in the app). The build is not code-signed; SmartScreen may warn about an unknown publisher. See `licenses/` for the bundled FFmpeg GPLv3 license and exact source revision. MeetRec itself is free software under the GNU General Public License v3.0 (GPL-3.0); the full text ships as `LICENSE.txt` in this package.
 
 **Optional live translation:** enable *Translate live captions* under Settings → Captions and pick a target language. The recognized text is sent to the free Bing/Edge online service (audio is never uploaded), and the translation is shown together with the original. Disable it for fully local recognition.
 

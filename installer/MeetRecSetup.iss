@@ -20,6 +20,9 @@ AppId={{6B1E5D2A-93C7-4A6E-9C04-2F8D51A7B301}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
+AppCopyright=Copyright (C) 2026 Allen Cheng
+; MeetRec is free software under the GNU GPL v3; setup shows the license page.
+LicenseFile=..\LICENSE
 DefaultDirName={autopf}\MeetRec
 DefaultGroupName=MeetRec
 DisableProgramGroupPage=yes
@@ -40,6 +43,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Files]
 ; Application (FR-003: runs unelevated; manifest requests asInvoker).
 Source: "..\artifacts\{#Configuration}\app\MeetRec.exe"; DestDir: "{app}"; Flags: ignoreversion
+; GPL-3.0 license text shipped with the installation.
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 ; Optional local-transcription runtime (delay-loaded; recording works without it).
 Source: "..\artifacts\{#Configuration}\app\sherpa-onnx-c-api.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\artifacts\{#Configuration}\app\onnxruntime.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist

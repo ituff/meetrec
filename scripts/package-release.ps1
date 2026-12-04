@@ -5,7 +5,8 @@
 #   powershell -File scripts\package-release.ps1 -FfmpegDir D:\ffmpeg\bin
 # The application discovers ffmpeg.exe next to MeetRec.exe, so
 # the whole folder is the install: unzip = install. The package includes the
-# ffmpeg GPLv3 license and a source pointer for the exact build.
+# project's GPLv3 license, the ffmpeg GPLv3 license and a source pointer for
+# the exact build.
 
 param(
     [string]$Configuration = "Release",
@@ -57,6 +58,8 @@ if (Test-Path $zip) { Remove-Item -Force $zip }
 New-Item -ItemType Directory -Force -Path (Join-Path $stage "licenses") | Out-Null
 
 Copy-Item $app (Join-Path $stage "MeetRec.exe")
+# MeetRec itself is GPL-3.0; ship the full text with the package.
+Copy-Item (Join-Path $root "LICENSE") (Join-Path $stage "LICENSE.txt")
 foreach ($pattern in @("ffmpeg.exe", "ffprobe.exe", "*.dll")) {
     Get-ChildItem $FfmpegDir -Filter $pattern -File | ForEach-Object {
         Copy-Item $_.FullName (Join-Path $stage $_.Name)

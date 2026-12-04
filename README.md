@@ -6,6 +6,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%202004%2B%20x64%20%7C%2011-0078D4)
 ![Output](https://img.shields.io/badge/output-H.264%20%2B%20AAC%20MP4-16A34A)
 ![i18n](https://img.shields.io/badge/UI-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20English-2563EB)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 
 [English](#english) · [简体中文](#简体中文) · [📖 使用手册 Wiki / User Manual](https://github.com/ituff/meetrec/wiki)
 
@@ -344,14 +345,15 @@ Project status: P0 MVP complete; P1 items implemented beyond baseline are listed
 
 ## License / attribution
 
-Driver code in `src/Driver` is derived from Microsoft's
-[Windows-driver-samples IndirectDisplay](https://github.com/microsoft/Windows-driver-samples)
-sample (MIT License, Copyright (c) Microsoft Corporation); the bundled FFmpeg is GPLv3 with
-license text staged next to the executable. The optional speech runtime is
-[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0); the SenseVoiceSmall model
-pack is distributed separately under the FunASR Model Open Source License Agreement v1.1 with
-its license text and attribution included. All other first-party code is part of the Virtual
-Screen Recorder project. See [docs/sample-audit-idd.md](docs/sample-audit-idd.md).
+MeetRec is free software: all first-party code is released under the
+[GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0) (GPL-3.0); the full
+text is in [LICENSE](LICENSE). Third-party components keep their own licenses: the bundled
+FFmpeg is GPLv3 with license text staged next to the executable. The optional speech runtime
+is [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0); the SenseVoiceSmall
+model pack is distributed separately under the FunASR Model Open Source License Agreement
+v1.1 with its license text and attribution included. The virtual display driver route (once
+derived from Microsoft's IndirectDisplay sample) was removed in 1.7.0; its historical sample
+audit is kept in [docs/sample-audit-idd.md](docs/sample-audit-idd.md).
 
 ---
 
@@ -653,10 +655,11 @@ scripts/                     # 构建 / 测试 / 清理 / 驱动部署
 
 ## 许可 / 致谢
 
-`src/Driver` 中的驱动代码派生自微软
-[Windows-driver-samples IndirectDisplay](https://github.com/microsoft/Windows-driver-samples)
-示例(MIT 许可,Copyright (c) Microsoft Corporation);内置 FFmpeg 为 GPLv3,许可证文本
-随包附带。可选语音运行时为 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
-(Apache-2.0);SenseVoiceSmall 模型包单独分发,遵循 FunASR Model Open Source License
-Agreement v1.1,包内附带许可证与署名。其余第一方代码属于 Virtual Screen Recorder 项目。详见
+MeetRec 是自由软件:全部第一方代码以
+[GNU 通用公共许可证第 3 版](https://www.gnu.org/licenses/gpl-3.0)(GPL-3.0)发布,全文见
+[LICENSE](LICENSE)。第三方组件保留各自许可证:内置 FFmpeg 为 GPLv3,许可证文本随包附带。
+可选语音运行时为 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)(Apache-2.0);
+SenseVoiceSmall 模型包单独分发,遵循 FunASR Model Open Source License Agreement v1.1,
+包内附带许可证与署名。虚拟显示器驱动路线(曾派生自微软 IndirectDisplay 示例)已于 1.7.0
+移除,当时的第三方示例代码审计留档于
 [docs/sample-audit-idd.md](docs/sample-audit-idd.md)。

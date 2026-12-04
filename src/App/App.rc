@@ -16,6 +16,7 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "MeetRec"
       VALUE "FileVersion", VSR_APP_VERSION_STR
+      VALUE "LegalCopyright", "Copyright (C) 2026 Allen Cheng. Licensed under GNU GPL v3."
       VALUE "ProductName", "MeetRec"
       VALUE "ProductVersion", VSR_APP_VERSION_STR
       VALUE "OriginalFilename", "MeetRec.exe"
