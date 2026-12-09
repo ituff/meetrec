@@ -27,13 +27,11 @@
   </PropertyGroup>
   <ItemGroup>
     <ClCompile Include="WindowEnumerator.cpp" />
-    <ClCompile Include="PopupTracker.cpp" />
-    <ClCompile Include="WindowPlacement.cpp" />
+    <ClCompile Include="ScreenGeometry.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="WindowEnumerator.h" />
-    <ClInclude Include="PopupTracker.h" />
-    <ClInclude Include="WindowPlacement.h" />
+    <ClInclude Include="ScreenGeometry.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Infrastructure\Infrastructure.vcxproj" />

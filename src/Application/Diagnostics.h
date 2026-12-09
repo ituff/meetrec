@@ -19,7 +19,6 @@ struct DiagnosticsContext {
     std::wstring encoderName;
     bool encoderHardware = false;
     std::wstring gpuDescription;
-    std::wstring driverDevicePresent = L"unknown"; // "yes" / "no" / "unknown"
     std::wstring osBuild;
 };
 

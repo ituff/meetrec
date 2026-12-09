@@ -1,8 +1,6 @@
-// Error code, identity matching, sanitizer, and logger tests (T020, T021,
-// T061): stable code strings, virtual display identity matching (FR-013),
-// title redaction (FR-094), and rotation/retention (FR-095).
+// Error code, sanitizer, and logger tests (T020, T021, T061): stable code
+// strings, title redaction (FR-094), and rotation/retention (FR-095).
 #include "TestFramework.h"
-#include <DisplayControl/VirtualDisplayIdentity.h>
 #include <Infrastructure/Error.h>
 #include <Infrastructure/Log.h>
 #include <Infrastructure/Strings.h>
@@ -13,7 +11,6 @@
 #include <thread>
 
 using namespace vsr;
-using namespace vsr::display;
 
 VSR_TEST(ErrorCodes, StableStrings) {
     VSR_CHECK_EQ(std::string(ToString(ErrorCode::InitOsUnsupported)),
@@ -53,22 +50,6 @@ VSR_TEST(ErrorCodes, HresultPreserved) {
     VSR_CHECK_EQ(e.hresult, static_cast<HRESULT>(0x887A0005));
     const Error w = ErrorFromWin32(ERROR_DISK_FULL, ErrorCode::OutputDiskLow, L"u", L"t");
     VSR_CHECK_EQ(w.hresult, HRESULT_FROM_WIN32(ERROR_DISK_FULL));
-}
-
-VSR_TEST(Identity, MatchesFriendlyNameCaseInsensitively) {
-    VSR_CHECK(MatchesVirtualMonitorName(L"Virtual Recording Display"));
-    VSR_CHECK(MatchesVirtualMonitorName(L"virtual recording display"));
-    VSR_CHECK(MatchesVirtualMonitorName(L"VIRTUAL RECORDING DISPLAY"));
-    VSR_CHECK(!MatchesVirtualMonitorName(L"Virtual Recording Display 2"));
-    VSR_CHECK(!MatchesVirtualMonitorName(L"Generic PnP Monitor"));
-    VSR_CHECK(!MatchesVirtualMonitorName(L""));
-}
-
-VSR_TEST(Identity, MatchesInstancePath) {
-    VSR_CHECK(MatchesVirtualInstancePath(L"ROOT\\VIRTUALSCREENRECORD\\0000"));
-    VSR_CHECK(MatchesVirtualInstancePath(L"root\\virtualscreenrecord\\VirtualScreenRecorder"));
-    VSR_CHECK(!MatchesVirtualInstancePath(L"ROOT\\DISPLAY\\0000"));
-    VSR_CHECK(!MatchesVirtualInstancePath(L""));
 }
 
 VSR_TEST(Sanitize, WindowTitlesNeverLoggedVerbatim) {

@@ -3371,7 +3371,7 @@ void MainWindow::OpenPath(const std::wstring& path, bool selectFile) {
 
 void MainWindow::OnDiagnosticsClicked() {
     DiagnosticsContext context;
-    context.appVersion = L"1.1.0.0";
+    context.appVersion = VSR_APP_VERSION_W;
     context.osBuild = Application::OsBuildString();
     auto package = CreateDiagnosticsPackage(context);
     if (package) {

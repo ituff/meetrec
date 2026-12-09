@@ -3,7 +3,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 
-#include <WindowManagement/WindowPlacement.h>
+#include <WindowManagement/ScreenGeometry.h>
 
 #include <chrono>
 #include <cmath>
@@ -270,7 +270,6 @@ int Application::RunSelfCheck() {
             wchar_t geo[64] = {};
             swprintf_s(geo, L" %ldx%ld@%u", m.w, m.h, m.dpiX);
             detail += geo;
-            if (m.isVirtual) detail += L" [virtual]";
         }
         sections.push_back({L"Display topology", true, detail});
     }

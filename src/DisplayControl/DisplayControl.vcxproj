@@ -26,14 +26,10 @@
     <IntDir>$(OutDir)</IntDir>
   </PropertyGroup>
   <ItemGroup>
-    <ClCompile Include="SoftwareDisplayDevice.cpp" />
     <ClCompile Include="TopologyService.cpp" />
-    <ClCompile Include="VirtualDisplayIdentity.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="SoftwareDisplayDevice.h" />
     <ClInclude Include="TopologyService.h" />
-    <ClInclude Include="VirtualDisplayIdentity.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Infrastructure\Infrastructure.vcxproj" />

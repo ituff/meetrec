@@ -205,6 +205,8 @@ private:
     // advance by sample count, not wall clock: AAC artifacts (speed-warp
     // garble) appear when chunk timestamps jitter relative to sample counts.
     std::int64_t audioCursor100Ns_ = -1;
+    // Logs the first audio chunk once per recording (not once per process).
+    bool firstAudioChunkLogged_ = false;
     std::unique_ptr<encoder::VideoConverter> converter_;
     std::unique_ptr<encoder::IVideoWriter> writer_;
     std::unique_ptr<encoder::EncoderCapability> encoderCap_;

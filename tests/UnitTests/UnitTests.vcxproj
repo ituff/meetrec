@@ -40,10 +40,9 @@
     <ClCompile Include="BoundedQueueTests.cpp" />
     <ClCompile Include="DiskGuardTests.cpp" />
     <ClCompile Include="EncoderTests.cpp" />
-    <ClCompile Include="GeometryTests.cpp" />
     <ClCompile Include="InfrastructureTests.cpp" />
     <ClCompile Include="OutputFileTests.cpp" />
-    <ClCompile Include="PopupTrackerTests.cpp" />
+    <ClCompile Include="ScreenGeometryTests.cpp" />
     <ClCompile Include="SettingsTests.cpp" />
     <ClCompile Include="SpeechTests.cpp" />
     <ClCompile Include="StateMachineTests.cpp" />

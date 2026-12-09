@@ -138,6 +138,7 @@ Result<void> Coordinator::Start(const StartRecordingRequest& request) {
         microphoneMuteState_->system.store(false, std::memory_order_relaxed);
     }
     microphoneCaptured_.store(false, std::memory_order_relaxed);
+    firstAudioChunkLogged_ = false;
     targetLost_ = false;
     lastOutputTimestamp_ = -1;
     lastFps_.store(0.0);
@@ -832,9 +833,8 @@ void Coordinator::DrainAudio() {
         std::lock_guard<std::mutex> lock(audioMutex_);
         chunks.swap(audioQueue_);
     }
-    static bool firstChunkLogged = false;
-    if (!chunks.empty() && !firstChunkLogged) {
-        firstChunkLogged = true;
+    if (!chunks.empty() && !firstAudioChunkLogged_) {
+        firstAudioChunkLogged_ = true;
         log::Info("Coordinator", "AUDIO_FIRST_CHUNK", correlationId_, L"",
                   {{"frames", std::to_string(chunks.front().frames)},
                    {"tsUs", std::to_string(chunks.front().timestampUs)}});

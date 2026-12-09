@@ -24,8 +24,6 @@ std::string WriteMetadataFile(const DiagnosticsContext& context) {
     root.Set("gpuDescription", json::Value(WideToUtf8(context.gpuDescription)));
     root.Set("encoder", json::Value(WideToUtf8(context.encoderName)));
     root.Set("encoderHardware", json::Value(context.encoderHardware));
-    root.Set("virtualDisplayDriverPresent",
-             json::Value(WideToUtf8(context.driverDevicePresent)));
 
     // Sanitized display topology: monitor names and geometry only — no
     // window titles, process names, or document content (FR-094).
@@ -38,7 +36,6 @@ std::string WriteMetadataFile(const DiagnosticsContext& context) {
         std::snprintf(rect, sizeof(rect), "%ldx%ld @ %ld,%ld", m.w, m.h, m.x, m.y);
         entry.Set("mode", json::Value(rect));
         entry.Set("dpi", json::Value(static_cast<double>(m.dpiX)));
-        entry.Set("isVirtual", json::Value(m.isVirtual));
         entry.Set("primary", json::Value(m.primary));
         monitors.Add(std::move(entry));
     }
