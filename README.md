@@ -239,8 +239,9 @@ artifacts/<Configuration>/
 
 `.github/workflows/build-release.yml` builds the Windows x64 Release package on a
 `windows-2022` runner: `src/App/App.rc` provides the version (a `v*` tag must match it),
-Release build plus the full Release unit suite, pinned BtbN FFmpeg n9.0
-download verified against `checksums.sha256`, packaging into
+Release build plus the full Release unit suite, the current BtbN FFmpeg
+win64 gpl-shared build resolved from the release API and verified against `checksums.sha256`,
+packaging into
 `MeetRec-<version>-win64-with-ffmpeg.zip`, a bundled-ffmpeg/libx264 smoke encode, and on a
 `v*` tag push a GitHub Release with the zip and `SHA256SUMS.txt`. PRs and manual dispatches
 build/test/package without publishing. The hosted runner has no D3D11 video processor, so CI
@@ -553,7 +554,8 @@ artifacts/<Configuration>/
 
 `.github/workflows/build-release.yml` 在 `windows-2022` runner 上构建 Windows x64 Release
 包:版本号取自 `src/App/App.rc`(`v*` 标签必须匹配),做 Release 构建 +
-完整 Release 单元测试,下载固定的 BtbN FFmpeg n9.0 并校验 `checksums.sha256`,打包为
+完整 Release 单元测试,解析并下载当前的 BtbN FFmpeg win64 gpl-shared 构建并校验
+`checksums.sha256`,打包为
 `MeetRec-<版本>-win64-with-ffmpeg.zip`,执行内置 ffmpeg/libx264 冒烟编码;推送 `v*` 标签时
 发布(或更新)GitHub Release(附 zip 与 `SHA256SUMS.txt`)。PR 与手动触发只构建/测试/打包,
 不发布。托管 runner 没有 D3D11 视频处理器,CI 覆盖编译、测试、打包与 ffmpeg;硬件录制由

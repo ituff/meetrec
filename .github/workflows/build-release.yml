@@ -95,12 +95,28 @@ jobs:
         id: ffmpeg
         shell: pwsh
         run: |
-          $zipName = 'ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip'
-          $zipUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$zipName"
+          # BtbN publishes one asset per release branch and renames it whenever
+          # FFmpeg bumps that branch (n9.0 -> n9.1), which broke the v1.7.1
+          # release run with a 404. Resolve the current win64 gpl-shared asset
+          # from the API instead of pinning the file name; the checksum is
+          # still taken from the same release and verified below.
+          $release = Invoke-RestMethod `
+            -Uri 'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest' `
+            -Headers @{ 'User-Agent' = 'meetrec-ci' }
+          $asset = $release.assets |
+            Where-Object { $_.name -match '^ffmpeg-n(\d+(?:\.\d+)*)-latest-win64-gpl-shared-\1\.zip$' } |
+            Sort-Object { [version]($_.name -replace '^ffmpeg-n([\d.]+)-.*$', '$1') } -Descending |
+            Select-Object -First 1
+          if ($null -eq $asset) {
+            throw 'No win64 gpl-shared FFmpeg asset in the BtbN latest release'
+          }
+          $zipName = $asset.name
+          $zipUrl = $asset.browser_download_url
           $checksUrl = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256'
           $dl = Join-Path $PWD 'artifacts/ffmpeg-dl'
           New-Item -ItemType Directory -Force -Path $dl | Out-Null
           $zip = Join-Path $dl $zipName
+          Write-Host "Bundling $zipName"
           Invoke-WebRequest -Uri $zipUrl -OutFile $zip -UseBasicParsing
           Invoke-WebRequest -Uri $checksUrl -OutFile (Join-Path $dl 'checksums.sha256') -UseBasicParsing
 
