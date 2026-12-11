@@ -16,9 +16,11 @@
 
 #include <Infrastructure/Log.h>
 #include <Infrastructure/Strings.h>
+#include <Speech/SpeechModelPack.h>
 
 #include "AppMenu.h"
 #include "Localization.h"
+#include "MessageDialog.h"
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -36,6 +38,9 @@ constexpr UINT kCmdQualityHigh = 4103;
 constexpr UINT kCmdResolutionKeep = 4111;
 constexpr UINT kCmdResolution720 = 4112;
 constexpr UINT kCmdResolution1080 = 4113;
+constexpr UINT kCmdTaskCompress = 4121;
+constexpr UINT kCmdTaskSubtitles = 4122;
+constexpr UINT kCmdTaskBoth = 4123;
 constexpr float kRowHeight = 64.0f;
 constexpr UINT kPollMs = 250;
 // The UI thread runs in the MTA (Media Foundation), but the shell file dialogs
@@ -90,12 +95,14 @@ bool AllCompleted(const std::vector<transcode::JobSnapshot>& jobs) {
 
 } // namespace
 
-CompressWindow::CompressWindow(HWND owner, std::function<bool()> recorderBusy,
-                               std::function<void(bool)> hardwareChanged,
-                               bool hardwareAcceleration)
+CompressWindow::CompressWindow(
+    HWND owner, std::function<bool()> recorderBusy,
+    std::function<void(bool)> hardwareChanged, bool hardwareAcceleration,
+    std::function<PostTranscriptRequest(const std::filesystem::path&)> subtitleRequest)
     : owner_(owner),
       recorderBusy_(std::move(recorderBusy)),
-      hardwareChanged_(std::move(hardwareChanged)) {
+      hardwareChanged_(std::move(hardwareChanged)),
+      subtitleRequest_(std::move(subtitleRequest)) {
     service_.SetHardwareAcceleration(hardwareAcceleration);
 }
 
@@ -173,6 +180,7 @@ bool CompressWindow::CreateWindowIfNeeded() {
     SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     DWORD corner = DWMWCP_ROUND;
     DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    ui::ApplyDarkTitleBar(hwnd_, ui::theme::IsDark());
     DragAcceptFiles(hwnd_, TRUE);
     UpdateLayout();
     RebuildRows();
@@ -334,11 +342,11 @@ LRESULT CompressWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 const transcode::JobSnapshot* job = FindJob(row.id);
                 if (job == nullptr) continue;
                 if (row.canOpen && Contains(row.folderAction, point)) {
-                    OpenOutput(*job, false);
+                    OpenPath(row.folderPath, false);
                     return 0;
                 }
                 if (Contains(row.action, point)) {
-                    if (row.canOpen) OpenOutput(*job, true);
+                    if (row.canOpen) OpenPath(row.openPath, true);
                     else if (row.canRemove) RowAction(*job);
                     return 0;
                 }
@@ -355,11 +363,7 @@ LRESULT CompressWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             POINT point = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             for (const RowLayout& row : rows_) {
                 if (Contains(row.rect, point)) {
-                    if (const transcode::JobSnapshot* job = FindJob(row.id)) {
-                        if (job->state == transcode::JobState::Completed) {
-                            OpenOutput(*job, true);
-                        }
-                    }
+                    if (row.canOpen) OpenPath(row.openPath, true);
                     break;
                 }
             }
@@ -477,7 +481,7 @@ void CompressWindow::UpdateLayout() {
                                    ui::ScaleF(96.0f, dpi_), ui::ScaleF(36.0f, dpi_));
 
     const float footerHeight = ui::ScaleF(84.0f, dpi_);
-    const float settingsHeight = ui::ScaleF(148.0f, dpi_);
+    const float settingsHeight = ui::ScaleF(196.0f, dpi_);
     const float listTop = headerY + ui::ScaleF(36.0f, dpi_) + ui::ScaleF(14.0f, dpi_);
     const float listBottom = height - footerHeight - settingsHeight - ui::ScaleF(10.0f, dpi_);
     layout_.list = Gdiplus::RectF(pad, listTop, width - pad * 2.0f,
@@ -507,24 +511,30 @@ void CompressWindow::UpdateLayout() {
         settingsY, ui::ScaleF(120.0f, dpi_), fieldHeight);
 
     const float secondRowY = settingsY + ui::ScaleF(50.0f, dpi_);
+    layout_.taskLabel = Gdiplus::RectF(pad, secondRowY + ui::ScaleF(9.0f, dpi_),
+                                       ui::ScaleF(56.0f, dpi_), ui::ScaleF(18.0f, dpi_));
+    layout_.taskField = Gdiplus::RectF(pad + ui::ScaleF(62.0f, dpi_), secondRowY,
+                                       ui::ScaleF(178.0f, dpi_), fieldHeight);
+
+    const float outputRowY = secondRowY + ui::ScaleF(50.0f, dpi_);
     const float outputX = pad + ui::ScaleF(62.0f, dpi_);
     const float chooseWidth = ui::ScaleF(84.0f, dpi_);
     const float resetWidth = ui::ScaleF(70.0f, dpi_);
     const float outputRight = width - pad - chooseWidth - resetWidth -
                               ui::ScaleF(16.0f, dpi_);
-    layout_.outputLabel = Gdiplus::RectF(pad, secondRowY + ui::ScaleF(9.0f, dpi_),
+    layout_.outputLabel = Gdiplus::RectF(pad, outputRowY + ui::ScaleF(9.0f, dpi_),
                                          ui::ScaleF(56.0f, dpi_), ui::ScaleF(18.0f, dpi_));
-    layout_.outputField = Gdiplus::RectF(outputX, secondRowY,
+    layout_.outputField = Gdiplus::RectF(outputX, outputRowY,
                                          std::max(ui::ScaleF(120.0f, dpi_),
                                                   outputRight - outputX),
                                          fieldHeight);
     layout_.outputChoose = Gdiplus::RectF(layout_.outputField.GetRight() +
                                               ui::ScaleF(8.0f, dpi_),
-                                          secondRowY, chooseWidth, fieldHeight);
+                                          outputRowY, chooseWidth, fieldHeight);
     layout_.outputReset = Gdiplus::RectF(layout_.outputChoose.GetRight() +
                                              ui::ScaleF(8.0f, dpi_),
-                                         secondRowY, resetWidth, fieldHeight);
-    layout_.estimate = Gdiplus::RectF(pad, secondRowY + ui::ScaleF(46.0f, dpi_),
+                                         outputRowY, resetWidth, fieldHeight);
+    layout_.estimate = Gdiplus::RectF(pad, outputRowY + ui::ScaleF(46.0f, dpi_),
                                       width - pad * 2.0f, ui::ScaleF(20.0f, dpi_));
 
     const float footerTop = height - footerHeight;
@@ -547,6 +557,7 @@ void CompressWindow::UpdateLayout() {
     hits_.push_back({Hit::Close, layout_.close});
     hits_.push_back({Hit::Add, layout_.add});
     hits_.push_back({Hit::Clear, layout_.clear});
+    hits_.push_back({Hit::Task, layout_.taskField});
     hits_.push_back({Hit::Quality, layout_.qualityField});
     hits_.push_back({Hit::Resolution, layout_.resolutionField});
     hits_.push_back({Hit::Hardware,
@@ -576,12 +587,15 @@ void CompressWindow::RebuildRows() {
                                   layout_.list.Y + static_cast<float>(i) * rowHeight -
                                       scrollOffset_,
                                   layout_.list.Width, rowHeight);
-        const bool busy = job.state == transcode::JobState::Running ||
-                          job.state == transcode::JobState::Probing;
+        const RowState state = EffectiveState(job);
+        const bool busy = state == RowState::Running || state == RowState::Probing;
         const float actionY = row.rect.Y + ui::ScaleF(18.0f, dpi_);
         const float actionHeight = ui::ScaleF(28.0f, dpi_);
-        if (job.state == transcode::JobState::Completed) {
-            row.canOpen = true;
+        row.openPath = OpenPathForJob(job);
+        row.canOpen = !row.openPath.empty();
+        if (row.canOpen) {
+            row.folderPath =
+                std::filesystem::path(row.openPath).parent_path().wstring();
             row.action = Gdiplus::RectF(row.rect.GetRight() - ui::ScaleF(110.0f, dpi_),
                                         actionY, ui::ScaleF(94.0f, dpi_),
                                         actionHeight);
@@ -751,7 +765,10 @@ void CompressWindow::DrawEmptyState(Gdiplus::Graphics& graphics) {
                                 layout_.list.Width, ui::ScaleF(24.0f, dpi_)),
                  ui::FontRole::BodyStrong, ui::colors::Text(), ui::Align::Center,
                  ui::VAlign::Center, true);
-    ui::DrawTextWrapped(graphics, fonts_, i18n::Text(i18n::Str::CompressEmptyHint),
+    ui::DrawTextWrapped(graphics, fonts_,
+                        i18n::Text(task_ == TaskMode::Subtitles
+                                       ? i18n::Str::CompressEmptyHintSubtitles
+                                       : i18n::Str::CompressEmptyHint),
                         Gdiplus::RectF(layout_.list.X + ui::ScaleF(60.0f, dpi_),
                                        listCenterY + ui::ScaleF(18.0f, dpi_),
                                        layout_.list.Width - ui::ScaleF(120.0f, dpi_),
@@ -790,9 +807,10 @@ void CompressWindow::DrawRow(Gdiplus::Graphics& graphics,
                  ui::FontRole::BodyStrong, ui::colors::Text(), ui::Align::Near,
                  ui::VAlign::Center, true);
 
+    const RowState state = EffectiveState(job);
     Gdiplus::Color subColor = ui::colors::TextSecondary();
-    if (job.state == transcode::JobState::Failed) subColor = ui::colors::DangerText();
-    ui::DrawText(graphics, fonts_, RowSubtitle(job),
+    if (state == RowState::Failed) subColor = ui::colors::DangerText();
+    ui::DrawText(graphics, fonts_, EffectiveSubtitleText(job),
                  Gdiplus::RectF(textLeft, row.rect.Y + ui::ScaleF(32.0f, dpi_),
                                 std::max(ui::ScaleF(80.0f, dpi_),
                                          textRight - textLeft),
@@ -801,20 +819,21 @@ void CompressWindow::DrawRow(Gdiplus::Graphics& graphics,
                  true);
 
     Gdiplus::Color statusColor = ui::colors::TextSecondary();
-    if (job.state == transcode::JobState::Completed) statusColor = ui::colors::Success();
-    else if (job.state == transcode::JobState::Failed) statusColor = ui::colors::DangerText();
-    else if (job.state == transcode::JobState::Running) statusColor = ui::colors::Primary();
+    if (state == RowState::Completed) statusColor = ui::colors::Success();
+    else if (state == RowState::Failed) statusColor = ui::colors::DangerText();
+    else if (state == RowState::Running) statusColor = ui::colors::Primary();
     const float statusRight = row.canOpen
                                   ? row.folderAction.X - ui::ScaleF(8.0f, dpi_)
                                   : row.rect.GetRight() - ui::ScaleF(44.0f, dpi_);
-    ui::DrawText(graphics, fonts_, RowStatus(job),
+    ui::DrawText(graphics, fonts_, EffectiveStatusText(job),
                  Gdiplus::RectF(statusRight - ui::ScaleF(150.0f, dpi_),
                                 row.rect.Y + ui::ScaleF(10.0f, dpi_),
                                 ui::ScaleF(150.0f, dpi_), ui::ScaleF(20.0f, dpi_)),
                  ui::FontRole::SmallStrong, statusColor, ui::Align::Far,
                  ui::VAlign::Center, true);
 
-    if (job.state == transcode::JobState::Running) {
+    const double progress = EffectiveProgress(job);
+    if (progress >= 0.0) {
         const float barLeft = textLeft;
         const float barRight = row.rect.GetRight() - ui::ScaleF(16.0f, dpi_);
         const float barY = row.rect.GetBottom() - ui::ScaleF(11.0f, dpi_);
@@ -823,8 +842,8 @@ void CompressWindow::DrawRow(Gdiplus::Graphics& graphics,
                           Gdiplus::RectF(barLeft, barY, barWidth,
                                          ui::ScaleF(4.0f, dpi_)),
                           ui::ScaleF(2.0f, dpi_), ui::colors::Border());
-        if (job.progress > 0.0) {
-            const float fill = barWidth * static_cast<float>(job.progress);
+        if (progress > 0.0) {
+            const float fill = barWidth * static_cast<float>(progress);
             ui::FillRoundRect(graphics,
                               Gdiplus::RectF(barLeft, barY,
                                              std::max(ui::ScaleF(4.0f, dpi_), fill),
@@ -866,44 +885,61 @@ void CompressWindow::DrawRow(Gdiplus::Graphics& graphics,
 }
 
 void CompressWindow::DrawSettings(Gdiplus::Graphics& graphics) {
+    // Compression-only controls grey out when the batch just transcribes.
+    const bool compressSettings = CompressSettingsEnabled();
+    const Gdiplus::Color labelColor = compressSettings ? ui::colors::TextSecondary()
+                                                       : ui::colors::TextTertiary();
     ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::CompressQuality),
-                 layout_.qualityLabel, ui::FontRole::Small,
-                 ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center,
-                 true);
+                 layout_.qualityLabel, ui::FontRole::Small, labelColor, ui::Align::Near,
+                 ui::VAlign::Center, true);
     DrawField(graphics, layout_.qualityField, QualityLabel(),
-              hover_ == Hit::Quality, focus_ == Hit::Quality, ui::Icon::ChevronDown);
+              hover_ == Hit::Quality, focus_ == Hit::Quality, ui::Icon::ChevronDown,
+              compressSettings);
     ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::CompressResolution),
-                 layout_.resolutionLabel, ui::FontRole::Small,
-                 ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center,
-                 true);
+                 layout_.resolutionLabel, ui::FontRole::Small, labelColor,
+                 ui::Align::Near, ui::VAlign::Center, true);
     DrawField(graphics, layout_.resolutionField, ResolutionLabel(),
               hover_ == Hit::Resolution, focus_ == Hit::Resolution,
-              ui::Icon::ChevronDown);
+              ui::Icon::ChevronDown, compressSettings);
     ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::CompressHardware),
                  layout_.hardwareLabel, ui::FontRole::Small,
-                 hardwareAvailable_ ? ui::colors::TextSecondary()
-                                    : ui::colors::TextTertiary(),
+                 hardwareAvailable_ && compressSettings ? ui::colors::TextSecondary()
+                                                        : ui::colors::TextTertiary(),
                  ui::Align::Far, ui::VAlign::Center, true);
     ui::DrawToggleSwitch(graphics, layout_.hardwareToggle, hardwareEnabled_,
-                         hardwareAvailable_, hover_ == Hit::Hardware, dpi_);
+                         hardwareAvailable_ && compressSettings, hover_ == Hit::Hardware,
+                         dpi_);
+
+    ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::CompressTask),
+                 layout_.taskLabel, ui::FontRole::Small,
+                 ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center, true);
+    DrawField(graphics, layout_.taskField, TaskLabel(), hover_ == Hit::Task,
+              focus_ == Hit::Task, ui::Icon::ChevronDown);
 
     ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::CompressOutput),
-                 layout_.outputLabel, ui::FontRole::Small,
-                 ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center,
-                 true);
+                 layout_.outputLabel, ui::FontRole::Small, labelColor, ui::Align::Near,
+                 ui::VAlign::Center, true);
     const std::wstring outputText =
         outputDir_.empty() ? i18n::Text(i18n::Str::CompressOutputSame)
                            : ui::CompactPath(outputDir_, 56);
     DrawField(graphics, layout_.outputField, outputText, false, false,
-              ui::Icon::Folder);
+              ui::Icon::Folder, compressSettings);
     ui::DrawButton(graphics, fonts_, layout_.outputChoose,
                    i18n::Text(i18n::Str::CompressOutputChoose),
                    ui::ButtonStyle::Ghost, hover_ == Hit::OutputChoose,
-                   pressed_ == Hit::OutputChoose, true);
+                   pressed_ == Hit::OutputChoose, compressSettings);
     ui::DrawButton(graphics, fonts_, layout_.outputReset,
                    i18n::Text(i18n::Str::CompressOutputReset),
                    ui::ButtonStyle::Ghost, hover_ == Hit::OutputReset,
-                   pressed_ == Hit::OutputReset, !outputDir_.empty());
+                   pressed_ == Hit::OutputReset, compressSettings && !outputDir_.empty());
+
+    if (task_ == TaskMode::Subtitles) {
+        ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::CompressTaskHintSubtitles),
+                     layout_.estimate, ui::FontRole::Small,
+                     ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center,
+                     true);
+        return;
+    }
 
     std::uint64_t totalEstimate = 0;
     bool anyEstimate = false;
@@ -922,7 +958,9 @@ void CompressWindow::DrawSettings(Gdiplus::Graphics& graphics) {
     std::wstring estimateText;
     ui::FontRole role = ui::FontRole::Small;
     Gdiplus::Color color = ui::colors::TextSecondary();
-    if (hardwareAvailable_ && hardwareEnabled_) {
+    if (task_ == TaskMode::Both) {
+        estimateText = i18n::Text(i18n::Str::CompressTaskHintBoth);
+    } else if (hardwareAvailable_ && hardwareEnabled_) {
         estimateText = i18n::Text(i18n::Str::CompressHardwareHint);
         color = ui::colors::Primary();
     } else if (smallSource && jobs_.size() == 1) {
@@ -932,6 +970,18 @@ void CompressWindow::DrawSettings(Gdiplus::Graphics& graphics) {
         estimateText = i18n::Format(i18n::Str::CompressTotalEstimate,
                                     {std::to_wstring(jobs_.size()),
                                      i18n::FormatBytes(totalEstimate)});
+    }
+    if (task_ == TaskMode::Both && anyEstimate) {
+        // "…生成字幕。" + " · 1 个文件…" reads badly, so drop the full stop and
+        // let the estimate join the hint as one line.
+        while (!estimateText.empty() &&
+               (estimateText.back() == L'。' || estimateText.back() == L'.')) {
+            estimateText.pop_back();
+        }
+        estimateText += L" · " + i18n::Format(
+                                   i18n::Str::CompressTotalEstimate,
+                                   {std::to_wstring(jobs_.size()),
+                                    i18n::FormatBytes(totalEstimate)});
     }
     if (!estimateText.empty()) {
         ui::DrawText(graphics, fonts_, estimateText, layout_.estimate, role, color,
@@ -948,7 +998,7 @@ void CompressWindow::DrawFooter(Gdiplus::Graphics& graphics) {
                  toolError_.empty() ? ui::colors::TextSecondary()
                                     : ui::colors::DangerText(),
                  ui::Align::Near, ui::VAlign::Center, true);
-    const bool running = running_ || AnyActiveJob();
+    const bool running = running_ || AnyActiveJob() || SubtitleBusy();
     if (running) {
         ui::DrawButton(graphics, fonts_, layout_.cancelButton,
                        i18n::Text(i18n::Str::CompressCancel),
@@ -956,18 +1006,17 @@ void CompressWindow::DrawFooter(Gdiplus::Graphics& graphics) {
                        pressed_ == Hit::Cancel, true);
     }
     const bool startEnabled = StartEnabled();
-    ui::DrawButton(graphics, fonts_, layout_.startButton,
-                   i18n::Text(i18n::Str::CompressStart),
+    ui::DrawButton(graphics, fonts_, layout_.startButton, StartButtonLabel(),
                    ui::ButtonStyle::Primary, hover_ == Hit::Start,
                    pressed_ == Hit::Start, startEnabled);
 }
 
 void CompressWindow::DrawField(Gdiplus::Graphics& graphics,
                                const Gdiplus::RectF& rect, const std::wstring& text,
-                               bool hover, bool focused, ui::Icon icon) {
+                               bool hover, bool focused, ui::Icon icon, bool enabled) {
     ui::FillRoundRectWithBorder(graphics, rect, ui::ScaleF(8.0f, dpi_),
-                                hover ? ui::colors::ControlHover()
-                                      : ui::colors::ControlBg(),
+                                enabled && hover ? ui::colors::ControlHover()
+                                                 : ui::colors::ControlBg(),
                                 focused ? ui::colors::Primary()
                                         : ui::colors::BorderStrong(),
                                 focused ? 1.6f : 1.0f);
@@ -979,8 +1028,9 @@ void CompressWindow::DrawField(Gdiplus::Graphics& graphics,
                                 std::max(0.0f, textRight - rect.X -
                                                    ui::ScaleF(12.0f, dpi_)),
                                 rect.Height),
-                 ui::FontRole::Body, ui::colors::Text(), ui::Align::Near,
-                 ui::VAlign::Center, true);
+                 ui::FontRole::Body,
+                 enabled ? ui::colors::Text() : ui::colors::TextTertiary(),
+                 ui::Align::Near, ui::VAlign::Center, true);
     if (icon != ui::Icon::None) {
         const float size = ui::ScaleF(14.0f, dpi_);
         ui::DrawIcon(graphics, icon,
@@ -1015,9 +1065,10 @@ void CompressWindow::FocusControl(Hit hit, bool keyboard) {
 }
 
 void CompressWindow::CycleFocus(bool backwards) {
-    static const Hit order[] = {Hit::Add,       Hit::Clear,        Hit::Quality,
-                                Hit::Resolution, Hit::Hardware,    Hit::OutputChoose,
-                                Hit::OutputReset, Hit::Start,      Hit::Cancel};
+    static const Hit order[] = {Hit::Add,        Hit::Clear,     Hit::Task,
+                                Hit::Quality,    Hit::Resolution, Hit::Hardware,
+                                Hit::OutputChoose, Hit::OutputReset, Hit::Start,
+                                Hit::Cancel};
     constexpr std::size_t count = sizeof(order) / sizeof(order[0]);
     std::size_t start = 0;
     for (std::size_t i = 0; i < count; ++i) {
@@ -1039,22 +1090,25 @@ void CompressWindow::CycleFocus(bool backwards) {
 bool CompressWindow::IsHitEnabled(Hit hit) const {
     switch (hit) {
         case Hit::Add:
-        case Hit::Quality:
-        case Hit::Resolution:
-        case Hit::OutputChoose:
         case Hit::Close:
         case Hit::Minimize:
             return true;
+        case Hit::Task:
+            return !running_ && !AnyActiveJob() && !SubtitleBusy();
+        case Hit::Quality:
+        case Hit::Resolution:
+        case Hit::OutputChoose:
+            return CompressSettingsEnabled();
         case Hit::Hardware:
-            return hardwareAvailable_;
+            return hardwareAvailable_ && CompressSettingsEnabled();
         case Hit::Clear:
             return !jobs_.empty();
         case Hit::OutputReset:
-            return !outputDir_.empty();
+            return CompressSettingsEnabled() && !outputDir_.empty();
         case Hit::Start:
             return StartEnabled();
         case Hit::Cancel:
-            return running_ || AnyActiveJob();
+            return running_ || AnyActiveJob() || SubtitleBusy();
         case Hit::None:
             return false;
     }
@@ -1072,14 +1126,20 @@ void CompressWindow::Activate(Hit hit) {
         case Hit::Add:
             AddFromDialog();
             break;
-        case Hit::Clear:
-            for (const transcode::JobSnapshot& job : jobs_) {
-                if (job.state != transcode::JobState::Running &&
-                    job.state != transcode::JobState::Probing) {
-                    service_.Remove(job.id);
-                }
+        case Hit::Clear: {
+            const std::vector<transcode::JobSnapshot> snapshot = jobs_;
+            for (const transcode::JobSnapshot& job : snapshot) {
+                const RowState state = EffectiveState(job);
+                if (state == RowState::Running || state == RowState::Probing) continue;
+                DropSubtitleForJob(job.id);
+                service_.Remove(job.id);
             }
+            subtitleBatch_ = false;
             RefreshSnapshot();
+            break;
+        }
+        case Hit::Task:
+            ShowTaskMenu();
             break;
         case Hit::Quality:
             ShowQualityMenu();
@@ -1088,7 +1148,7 @@ void CompressWindow::Activate(Hit hit) {
             ShowResolutionMenu();
             break;
         case Hit::Hardware:
-            if (hardwareAvailable_) {
+            if (hardwareAvailable_ && CompressSettingsEnabled()) {
                 service_.SetHardwareAcceleration(!hardwareEnabled_);
                 RefreshSnapshot();
                 if (hardwareChanged_) hardwareChanged_(hardwareEnabled_);
@@ -1103,13 +1163,11 @@ void CompressWindow::Activate(Hit hit) {
             RefreshSnapshot();
             break;
         case Hit::Start:
-            if (StartEnabled()) {
-                service_.Start(quality_, resolution_);
-                RefreshSnapshot();
-            }
+            StartBatch();
             break;
         case Hit::Cancel:
             service_.CancelCurrent();
+            CancelSubtitles();
             RefreshSnapshot();
             break;
         case Hit::None:
@@ -1123,13 +1181,27 @@ void CompressWindow::Poll() {
     const transcode::ServiceSnapshot before = service_.Snapshot();
     if (busy && !before.suspended) service_.Suspend();
     else if (!busy && before.suspended) service_.Resume();
+
+    speechReady_ = SpeechModelReady();
+
+    if (subtitles_ != nullptr) {
+        // Same rule as the recorder: a live capture outranks background ASR.
+        subtitles_->Suspend(busy);
+        DrainSubtitleResults();
+        UpdateSubtitleProgress();
+    }
+    if (subtitleBatch_ && task_ == TaskMode::Both) QueueSubtitlesForFinished(false);
+    if (subtitleBatch_ && !SubtitlePendingWork() && !SubtitleBusy() && !running_ &&
+        !AnyActiveJob()) {
+        subtitleBatch_ = false;
+    }
     RefreshSnapshot();
 }
 
 void CompressWindow::RefreshSnapshot() {
     const transcode::ServiceSnapshot snapshot = service_.Snapshot();
     std::wstring signature;
-    signature.reserve(snapshot.jobs.size() * 64 + 64);
+    signature.reserve(snapshot.jobs.size() * 80 + 80);
     signature += snapshot.active ? L'A' : L'a';
     signature += snapshot.suspended ? L'S' : L's';
     signature += snapshot.running ? L'R' : L'r';
@@ -1137,6 +1209,9 @@ void CompressWindow::RefreshSnapshot() {
     signature += snapshot.hardwareAvailable ? L'H' : L'h';
     signature += snapshot.hardwareEnabled ? L'E' : L'e';
     signature += snapshot.toolError;
+    signature += std::to_wstring(static_cast<int>(task_));
+    signature += speechReady_ ? L'V' : L'v';
+    signature += subtitleBatch_ ? L'B' : L'b';
     for (const transcode::JobSnapshot& job : snapshot.jobs) {
         signature += std::to_wstring(job.id);
         signature += L',';
@@ -1149,6 +1224,13 @@ void CompressWindow::RefreshSnapshot() {
         signature += std::to_wstring(job.estimatedBytes);
         signature += job.sourceAlreadySmall ? L'S' : L's';
         signature += std::to_wstring(job.outputBytes);
+        if (const SubtitleRow* row = FindSubtitleRow(job.id)) {
+            signature += L'|';
+            signature += std::to_wstring(static_cast<int>(row->phase));
+            signature += L',';
+            signature += std::to_wstring(static_cast<int>(row->progress * 100.0));
+            signature += row->srt.wstring();
+        }
         signature += L';';
     }
     if (signature == lastSignature_) return;
@@ -1331,39 +1413,228 @@ void CompressWindow::ShowResolutionMenu() {
     RefreshSnapshot();
 }
 
-void CompressWindow::OpenOutput(const transcode::JobSnapshot& job, bool selectFile) {
-    if (job.outputPath.empty()) return;
+void CompressWindow::ShowTaskMenu() {
+    if (!IsHitEnabled(Hit::Task)) return;
+    std::vector<menu::Item> items;
+    items.push_back({i18n::Text(i18n::Str::CompressTaskCompress), L"", ui::Icon::Video,
+                     kCmdTaskCompress, true, task_ == TaskMode::Compress, false, false});
+    items.push_back({i18n::Text(i18n::Str::CompressTaskSubtitles), L"",
+                     ui::Icon::Captions, kCmdTaskSubtitles, true,
+                     task_ == TaskMode::Subtitles, false, false});
+    items.push_back({i18n::Text(i18n::Str::CompressTaskBoth), L"", ui::Icon::Video,
+                     kCmdTaskBoth, true, task_ == TaskMode::Both, false, false});
+    POINT point = {static_cast<LONG>(layout_.taskField.X),
+                   static_cast<LONG>(layout_.taskField.GetBottom())};
+    ClientToScreen(hwnd_, &point);
+    const UINT command = static_cast<UINT>(menu::Show(hwnd_, point, items, fonts_, false));
+    switch (command) {
+        case kCmdTaskCompress: task_ = TaskMode::Compress; break;
+        case kCmdTaskSubtitles: task_ = TaskMode::Subtitles; break;
+        case kCmdTaskBoth: task_ = TaskMode::Both; break;
+        default: return;
+    }
+    speechReady_ = SpeechModelReady();
+    RefreshSnapshot();
+}
+
+void CompressWindow::StartBatch() {
+    if (!StartEnabled()) return;
+    const bool wantSubtitles = task_ != TaskMode::Compress;
+    if (wantSubtitles && !speechReady_) {
+        ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::SettingsTranscriptModelMissingBody),
+                    i18n::Text(i18n::Str::SettingsTranscriptModelMissingTitle),
+                    MB_OK | MB_ICONWARNING);
+        return;
+    }
+    if (wantSubtitles) EnsureSubtitleService();
+
+    subtitleBatch_ = wantSubtitles;
+    if (task_ == TaskMode::Subtitles) {
+        QueueSubtitlesForPending(true);
+    } else {
+        service_.Start(quality_, resolution_);
+        if (task_ == TaskMode::Both) QueueSubtitlesForFinished(true);
+    }
+    RefreshSnapshot();
+}
+
+void CompressWindow::EnsureSubtitleService() {
+    if (subtitles_ == nullptr) subtitles_ = std::make_unique<PostTranscriptService>();
+}
+
+void CompressWindow::QueueSubtitleForJob(const transcode::JobSnapshot& job,
+                                         const std::filesystem::path& target,
+                                         bool retryFailed) {
+    if (target.empty() || subtitleRequest_ == nullptr) return;
+    if (const SubtitleRow* existing = FindSubtitleRow(job.id)) {
+        if (existing->phase != SubtitleRow::Phase::None &&
+            existing->phase != SubtitleRow::Phase::Failed) {
+            return;
+        }
+        if (existing->phase == SubtitleRow::Phase::Failed && !retryFailed) return;
+    }
+    EnsureSubtitleService();
+    PostTranscriptRequest request = subtitleRequest_(target);
+    if (request.recording.empty()) request.recording = target;
+    SubtitleRow row;
+    row.target = request.recording;
+    row.phase = subtitles_->Enqueue(request) ? SubtitleRow::Phase::Queued
+                                             : SubtitleRow::Phase::Failed;
+    subtitleRows_[job.id] = std::move(row);
+}
+
+void CompressWindow::QueueSubtitlesForPending(bool retryFailed) {
+    const std::vector<transcode::JobSnapshot> snapshot = jobs_;
+    for (const transcode::JobSnapshot& job : snapshot) {
+        QueueSubtitleForJob(job, std::filesystem::path(job.inputPath), retryFailed);
+    }
+}
+
+void CompressWindow::QueueSubtitlesForFinished(bool retryFailed) {
+    const std::vector<transcode::JobSnapshot> snapshot = jobs_;
+    for (const transcode::JobSnapshot& job : snapshot) {
+        if (job.state != transcode::JobState::Completed) continue;
+        const std::filesystem::path target =
+            job.outputPath.empty() ? std::filesystem::path(job.inputPath)
+                                   : std::filesystem::path(job.outputPath);
+        QueueSubtitleForJob(job, target, retryFailed);
+    }
+}
+
+void CompressWindow::DrainSubtitleResults() {
+    if (subtitles_ == nullptr) return;
+    const std::vector<PostTranscriptResult> results = subtitles_->TakeCompleted();
+    for (const PostTranscriptResult& result : results) {
+        for (auto& entry : subtitleRows_) {
+            SubtitleRow& row = entry.second;
+            if (row.target != result.recording) continue;
+            if (result.ok) {
+                row.phase = SubtitleRow::Phase::Done;
+                row.progress = 1.0;
+                row.srt = result.srt;
+            } else if (result.noSpeech) {
+                row.phase = SubtitleRow::Phase::NoSpeech;
+                row.progress = 1.0;
+            } else {
+                row.phase = SubtitleRow::Phase::Failed;
+                log::Warning("UI", "COMPRESS_SUBTITLE_FAILED", L"",
+                             L"Subtitle generation failed for a compressed video.",
+                             {{"file", WideToUtf8(result.recording.wstring())},
+                              {"detail", WideToUtf8(result.error)}});
+            }
+            break;
+        }
+    }
+}
+
+void CompressWindow::UpdateSubtitleProgress() {
+    if (subtitles_ == nullptr) return;
+    const PostTranscriptService::Status status = subtitles_->GetStatus();
+    if (!status.running) return;
+    for (auto& entry : subtitleRows_) {
+        SubtitleRow& row = entry.second;
+        if (row.target != status.recording) continue;
+        if (row.phase == SubtitleRow::Phase::Queued) {
+            row.phase = SubtitleRow::Phase::Running;
+        }
+        row.progress = status.progress;
+        break;
+    }
+}
+
+void CompressWindow::CancelSubtitles() {
+    subtitleBatch_ = false;
+    if (subtitles_ == nullptr) return;
+    subtitles_->Cancel();
+    for (auto& entry : subtitleRows_) {
+        SubtitleRow& row = entry.second;
+        if (row.phase == SubtitleRow::Phase::Queued ||
+            row.phase == SubtitleRow::Phase::Running) {
+            row.phase = SubtitleRow::Phase::None;
+            row.progress = 0.0;
+        }
+    }
+}
+
+void CompressWindow::DropSubtitleForJob(std::uint64_t id) {
+    const auto it = subtitleRows_.find(id);
+    if (it == subtitleRows_.end()) return;
+    if (subtitles_ != nullptr &&
+        (it->second.phase == SubtitleRow::Phase::Queued ||
+         it->second.phase == SubtitleRow::Phase::Running)) {
+        subtitles_->Remove(it->second.target);
+    }
+    subtitleRows_.erase(it);
+}
+
+bool CompressWindow::SpeechModelReady() {
+    if (subtitleRequest_ == nullptr) return false;
+    if (task_ == TaskMode::Compress) return true;
+    const PostTranscriptRequest probe = subtitleRequest_(std::filesystem::path());
+    return speech::LocateSpeechModel(
+               std::filesystem::path(probe.speechModelDirectory))
+        .ready;
+}
+
+bool CompressWindow::SubtitleBusy() const {
+    for (const auto& entry : subtitleRows_) {
+        if (entry.second.phase == SubtitleRow::Phase::Queued ||
+            entry.second.phase == SubtitleRow::Phase::Running) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CompressWindow::SubtitlePendingWork() const {
+    for (const transcode::JobSnapshot& job : jobs_) {
+        // In "both" mode a job that is still compressing (or queued for
+        // compression) has not had its subtitle pass yet, so it counts as
+        // pending work. Treating it as "nothing left to do" would clear the
+        // batch flag before compression even finished and the subtitle pass
+        // would never be queued.
+        if (task_ == TaskMode::Both && job.state == transcode::JobState::Failed) {
+            continue;
+        }
+        const SubtitleRow* row = FindSubtitleRow(job.id);
+        if (row == nullptr) return true;
+        if (row->phase == SubtitleRow::Phase::None ||
+            row->phase == SubtitleRow::Phase::Queued ||
+            row->phase == SubtitleRow::Phase::Running) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void CompressWindow::OpenPath(const std::wstring& path, bool selectFile) {
+    if (path.empty()) return;
     if (selectFile) {
-        ShellExecuteW(nullptr, L"open", job.outputPath.c_str(), nullptr, nullptr,
-                      SW_SHOWNORMAL);
+        ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     } else {
         ShellExecuteW(nullptr, L"open",
-                      std::filesystem::path(job.outputPath).parent_path().c_str(),
-                      nullptr, nullptr, SW_SHOWNORMAL);
+                      std::filesystem::path(path).parent_path().c_str(), nullptr,
+                      nullptr, SW_SHOWNORMAL);
     }
 }
 
 void CompressWindow::RowAction(const transcode::JobSnapshot& job) {
-    if (job.state == transcode::JobState::Completed) {
-        OpenOutput(job, true);
-        return;
-    }
-    if (job.state == transcode::JobState::Running ||
-        job.state == transcode::JobState::Probing) {
-        return;
-    }
+    const RowState state = EffectiveState(job);
+    if (state == RowState::Running || state == RowState::Probing) return;
+    DropSubtitleForJob(job.id);
     service_.Remove(job.id);
     RefreshSnapshot();
 }
 
 void CompressWindow::RequestClose() {
-    if (running_ || AnyActiveJob()) {
-        const int choice = MessageBoxW(hwnd_, i18n::Text(i18n::Str::CompressCloseRunningBody),
+    if (running_ || AnyActiveJob() || SubtitleBusy()) {
+        const int choice = ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::CompressCloseRunningBody),
                                        i18n::Text(i18n::Str::CompressCloseRunningTitle),
                                        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
         if (choice != IDYES) return;
     }
     service_.CancelCurrent();
+    CancelSubtitles();
     DestroyWindow(hwnd_);
 }
 
@@ -1378,7 +1649,10 @@ std::wstring CompressWindow::StatusText() const {
     if (!toolError_.empty()) return i18n::Text(i18n::Str::CompressNoFfmpeg);
     if (RecordingBusy()) return i18n::Text(i18n::Str::CompressRecordingHint);
     if (suspended_) return i18n::Text(i18n::Str::CompressStatusSuspended);
-    if (running_) {
+    if (task_ != TaskMode::Compress && !speechReady_) {
+        return i18n::Text(i18n::Str::CompressNoModel);
+    }
+    if (running_ && task_ != TaskMode::Subtitles) {
         std::size_t index = 0;
         for (std::size_t i = 0; i < jobs_.size(); ++i) {
             if (jobs_[i].state == transcode::JobState::Running ||
@@ -1394,8 +1668,47 @@ std::wstring CompressWindow::StatusText() const {
         if (!remaining.empty()) text += L" · " + remaining;
         return text;
     }
-    if (jobs_.empty()) return i18n::Text(i18n::Str::CompressStatusIdle);
-    if (HasQueued(jobs_)) return i18n::Text(i18n::Str::CompressStatusIdle);
+    if (task_ != TaskMode::Compress) {
+        for (std::size_t i = 0; i < jobs_.size(); ++i) {
+            if (EffectiveState(jobs_[i]) != RowState::Running) continue;
+            return i18n::Format(i18n::Str::CompressStatusTranscribing,
+                                {std::to_wstring(i + 1),
+                                 std::to_wstring(jobs_.size())});
+        }
+    }
+    if (jobs_.empty()) {
+        if (task_ == TaskMode::Subtitles) {
+            return i18n::Text(i18n::Str::CompressStatusIdleSubtitles);
+        }
+        if (task_ == TaskMode::Both) {
+            return i18n::Text(i18n::Str::CompressStatusIdleBoth);
+        }
+        return i18n::Text(i18n::Str::CompressStatusIdle);
+    }
+    if (task_ == TaskMode::Subtitles) {
+        // These jobs stay queued in the transcode service; report the speech
+        // pass instead of the (never started) compression states.
+        std::size_t failed = 0;
+        std::size_t done = 0;
+        for (const transcode::JobSnapshot& job : jobs_) {
+            const RowState state = EffectiveState(job);
+            if (state == RowState::Failed) ++failed;
+            else if (state == RowState::Completed || state == RowState::NoSpeech) ++done;
+        }
+        if (failed > 0) {
+            return i18n::Format(i18n::Str::CompressStatusFailed,
+                                {std::to_wstring(failed)});
+        }
+        if (done == jobs_.size()) return i18n::Text(i18n::Str::CompressStatusDone);
+        return i18n::Text(i18n::Str::CompressStatusIdleSubtitles);
+    }
+    if (subtitleBatch_ && task_ == TaskMode::Both && SubtitlePendingWork()) {
+        return i18n::Text(i18n::Str::CompressSubtitlesQueued);
+    }
+    if (HasQueued(jobs_)) {
+        return i18n::Text(task_ == TaskMode::Both ? i18n::Str::CompressStatusIdleBoth
+                                                  : i18n::Str::CompressStatusIdle);
+    }
     if (HasFailed(jobs_)) {
         std::size_t failed = 0;
         for (const transcode::JobSnapshot& job : jobs_) {
@@ -1405,7 +1718,8 @@ std::wstring CompressWindow::StatusText() const {
                             {std::to_wstring(failed)});
     }
     if (AllCompleted(jobs_)) return i18n::Text(i18n::Str::CompressStatusDone);
-    return i18n::Text(i18n::Str::CompressStatusIdle);
+    return i18n::Text(task_ == TaskMode::Both ? i18n::Str::CompressStatusIdleBoth
+                                              : i18n::Str::CompressStatusIdle);
 }
 
 std::wstring CompressWindow::RemainingText() const {
@@ -1421,41 +1735,130 @@ std::wstring CompressWindow::RemainingText() const {
     return L"";
 }
 
-std::wstring CompressWindow::RowSubtitle(const transcode::JobSnapshot& job) const {
+std::wstring CompressWindow::EffectiveSubtitleText(
+    const transcode::JobSnapshot& job) const {
+    std::wstring text;
     if (!job.probed && !job.probeFailed) {
-        return i18n::Text(i18n::Str::CompressProbing);
-    }
-    if (job.probeFailed) return i18n::Text(i18n::Str::CompressProbeFailed);
-    if (job.state == transcode::JobState::Failed && !job.error.empty()) return job.error;
-    if (job.state == transcode::JobState::Completed) {
+        text = i18n::Text(i18n::Str::CompressProbing);
+    } else if (job.probeFailed) {
+        text = i18n::Text(i18n::Str::CompressProbeFailed);
+    } else if (job.state == transcode::JobState::Failed && !job.error.empty()) {
+        text = job.error;
+    } else if (job.state == transcode::JobState::Completed) {
         std::wstring sizeText = BytesText(job.outputBytes);
         if (job.sourceBytes > 0 && job.outputBytes > 0) {
             sizeText = i18n::Format(i18n::Str::CompressSizeChange,
                                     {i18n::FormatBytes(job.sourceBytes),
                                      i18n::FormatBytes(job.outputBytes)});
         }
-        return sizeText + L" · " + FileNameText(job.outputPath);
+        text = sizeText + L" · " + FileNameText(job.outputPath);
+    } else {
+        if (job.media.width > 0 && job.media.height > 0) {
+            text = std::to_wstring(job.media.width) + L"×" +
+                   std::to_wstring(job.media.height) + L" · ";
+        }
+        text += i18n::FormatDuration(job.durationMs);
+        if (job.sourceBytes > 0) text += L" · " + i18n::FormatBytes(job.sourceBytes);
+        if (!job.media.videoCodec.empty()) {
+            text += L" · " + Utf8ToWide(job.media.videoCodec);
+        }
     }
-    std::wstring text;
-    if (job.media.width > 0 && job.media.height > 0) {
-        text = std::to_wstring(job.media.width) + L"×" +
-               std::to_wstring(job.media.height) + L" · ";
-    }
-    text += i18n::FormatDuration(job.durationMs);
-    if (job.sourceBytes > 0) text += L" · " + i18n::FormatBytes(job.sourceBytes);
-    if (!job.media.videoCodec.empty()) {
-        text += L" · " + Utf8ToWide(job.media.videoCodec);
+    if (const SubtitleRow* row = FindSubtitleRow(job.id)) {
+        if (row->phase == SubtitleRow::Phase::Done && !row->srt.empty()) {
+            text += L" · " + row->srt.filename().wstring();
+        }
     }
     return text;
 }
 
-std::wstring CompressWindow::RowStatus(const transcode::JobSnapshot& job) const {
-    switch (job.state) {
-        case transcode::JobState::Queued:
+CompressWindow::RowState CompressWindow::EffectiveState(
+    const transcode::JobSnapshot& job) const {
+    const SubtitleRow* row = FindSubtitleRow(job.id);
+    const auto subtitleState = [](SubtitleRow::Phase phase) {
+        switch (phase) {
+            case SubtitleRow::Phase::Queued: return RowState::Queued;
+            case SubtitleRow::Phase::Running: return RowState::Running;
+            case SubtitleRow::Phase::Done: return RowState::Completed;
+            case SubtitleRow::Phase::NoSpeech: return RowState::NoSpeech;
+            case SubtitleRow::Phase::Failed: return RowState::Failed;
+            case SubtitleRow::Phase::None: return RowState::Queued;
+        }
+        return RowState::Queued;
+    };
+    if (task_ == TaskMode::Compress) {
+        switch (job.state) {
+            case transcode::JobState::Queued: return RowState::Queued;
+            case transcode::JobState::Probing: return RowState::Probing;
+            case transcode::JobState::Running: return RowState::Running;
+            case transcode::JobState::Completed: return RowState::Completed;
+            case transcode::JobState::Failed: return RowState::Failed;
+        }
+        return RowState::Queued;
+    }
+    if (task_ == TaskMode::Subtitles) {
+        return row == nullptr ? RowState::Queued : subtitleState(row->phase);
+    }
+    // Both: compression first, the subtitle pass afterwards.
+    if (job.state == transcode::JobState::Failed) return RowState::Failed;
+    if (job.state != transcode::JobState::Completed) {
+        switch (job.state) {
+            case transcode::JobState::Queued: return RowState::Queued;
+            case transcode::JobState::Probing: return RowState::Probing;
+            case transcode::JobState::Running: return RowState::Running;
+            default: break;
+        }
+        return RowState::Queued;
+    }
+    return row == nullptr ? RowState::Queued : subtitleState(row->phase);
+}
+
+double CompressWindow::EffectiveProgress(const transcode::JobSnapshot& job) const {
+    const SubtitleRow* row = FindSubtitleRow(job.id);
+    if (task_ == TaskMode::Subtitles) {
+        return row != nullptr && row->phase == SubtitleRow::Phase::Running
+                   ? row->progress
+                   : -1.0;
+    }
+    if (job.state == transcode::JobState::Running) return std::max(0.0, job.progress);
+    if (task_ == TaskMode::Both && job.state == transcode::JobState::Completed &&
+        row != nullptr && row->phase == SubtitleRow::Phase::Running) {
+        return row->progress;
+    }
+    return -1.0;
+}
+
+std::wstring CompressWindow::EffectiveStatusText(
+    const transcode::JobSnapshot& job) const {
+    const RowState state = EffectiveState(job);
+    const SubtitleRow* row = FindSubtitleRow(job.id);
+    const bool subtitlePhase =
+        task_ == TaskMode::Subtitles ||
+        (task_ == TaskMode::Both && job.state == transcode::JobState::Completed);
+    if (subtitlePhase && row != nullptr) {
+        switch (row->phase) {
+            case SubtitleRow::Phase::Queued:
+                return i18n::Text(i18n::Str::CompressSubtitlesQueued);
+            case SubtitleRow::Phase::Running: {
+                const int percent = static_cast<int>(row->progress * 100.0 + 0.5);
+                return i18n::Format(i18n::Str::CompressSubtitlesRunning,
+                                    {std::to_wstring(percent)});
+            }
+            case SubtitleRow::Phase::Done:
+                return i18n::Text(i18n::Str::CompressSubtitlesDone);
+            case SubtitleRow::Phase::NoSpeech:
+                return i18n::Text(i18n::Str::CompressSubtitlesNoSpeech);
+            case SubtitleRow::Phase::Failed:
+                return i18n::Text(i18n::Str::CompressSubtitlesFailed);
+            case SubtitleRow::Phase::None:
+                return i18n::Text(i18n::Str::CompressQueued);
+        }
+    }
+    switch (state) {
+        case RowState::Queued:
             return i18n::Text(i18n::Str::CompressQueued);
-        case transcode::JobState::Probing:
+        case RowState::Probing:
             return i18n::Text(i18n::Str::CompressProbing);
-        case transcode::JobState::Running: {
+        case RowState::Running: {
             std::wstring percent = L"...";
             if (job.progress >= 0.0) {
                 percent = std::to_wstring(
@@ -1464,12 +1867,57 @@ std::wstring CompressWindow::RowStatus(const transcode::JobSnapshot& job) const 
             }
             return i18n::Format(i18n::Str::CompressRunning, {percent});
         }
-        case transcode::JobState::Completed:
+        case RowState::Completed:
             return i18n::Text(i18n::Str::CompressDone);
-        case transcode::JobState::Failed:
+        case RowState::NoSpeech:
+            return i18n::Text(i18n::Str::CompressSubtitlesNoSpeech);
+        case RowState::Failed:
             return i18n::Text(i18n::Str::CompressFailedLabel);
     }
     return L"";
+}
+
+std::wstring CompressWindow::OpenPathForJob(const transcode::JobSnapshot& job) const {
+    const SubtitleRow* row = FindSubtitleRow(job.id);
+    if (task_ == TaskMode::Subtitles) {
+        if (row != nullptr && row->phase == SubtitleRow::Phase::Done &&
+            !row->srt.empty()) {
+            return row->srt.wstring();
+        }
+        return L"";
+    }
+    if (job.state == transcode::JobState::Completed) return job.outputPath;
+    return L"";
+}
+
+std::wstring CompressWindow::TaskLabel() const {
+    switch (task_) {
+        case TaskMode::Subtitles: return i18n::Text(i18n::Str::CompressTaskSubtitles);
+        case TaskMode::Both: return i18n::Text(i18n::Str::CompressTaskBoth);
+        case TaskMode::Compress: break;
+    }
+    return i18n::Text(i18n::Str::CompressTaskCompress);
+}
+
+std::wstring CompressWindow::StartButtonLabel() const {
+    switch (task_) {
+        case TaskMode::Subtitles:
+            return i18n::Text(i18n::Str::CompressStartSubtitles);
+        case TaskMode::Both:
+            return i18n::Text(i18n::Str::CompressStartBoth);
+        case TaskMode::Compress: break;
+    }
+    return i18n::Text(i18n::Str::CompressStart);
+}
+
+bool CompressWindow::CompressSettingsEnabled() const {
+    return task_ != TaskMode::Subtitles;
+}
+
+const CompressWindow::SubtitleRow* CompressWindow::FindSubtitleRow(
+    std::uint64_t id) const {
+    const auto it = subtitleRows_.find(id);
+    return it == subtitleRows_.end() ? nullptr : &it->second;
 }
 
 std::wstring CompressWindow::QualityLabel() const {
@@ -1502,9 +1950,21 @@ bool CompressWindow::RecordingBusy() const {
 
 bool CompressWindow::StartEnabled() const {
     if (!toolError_.empty()) return false;
-    if (RecordingBusy() || suspended_ || running_) return false;
-    if (!HasQueued(jobs_)) return false;
-    return true;
+    if (RecordingBusy() || suspended_ || running_ || SubtitleBusy()) return false;
+    if (task_ != TaskMode::Compress && !speechReady_) return false;
+    if (task_ == TaskMode::Compress) return HasQueued(jobs_);
+    // Subtitle modes stay startable while a file still needs subtitles (this
+    // also retries failed ones); "both" additionally needs queued compression.
+    for (const transcode::JobSnapshot& job : jobs_) {
+        const SubtitleRow* row = FindSubtitleRow(job.id);
+        const bool needsSubtitle = row == nullptr ||
+                                   row->phase == SubtitleRow::Phase::None ||
+                                   row->phase == SubtitleRow::Phase::Failed;
+        if (!needsSubtitle) continue;
+        if (task_ == TaskMode::Subtitles) return true;
+        if (job.state == transcode::JobState::Completed) return true;
+    }
+    return task_ == TaskMode::Both && HasQueued(jobs_);
 }
 
 bool CompressWindow::AnyActiveJob() const {

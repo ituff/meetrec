@@ -264,6 +264,19 @@ Settings SettingsStore::Load(bool* usedDefaults) {
         }
     }
     {
+        const json::Value& v = root.Find("uiTheme");
+        if (v.GetType() == json::Type::String) {
+            const std::string value = v.AsString();
+            if (value == "system" || value == "light" || value == "dark") {
+                settings.uiTheme = value;
+            } else {
+                anyFallback = true;
+            }
+        } else if (!v.IsNull()) {
+            anyFallback = true;
+        }
+    }
+    {
         const json::Value& v = root.Find("uiLanguage");
         if (v.GetType() == json::Type::String) {
             const std::string value = v.AsString();
@@ -333,6 +346,7 @@ Settings SettingsStore::Load(bool* usedDefaults) {
                            kv.first == "lastUpdateCheckUnix" ||
                            kv.first == "lastNotifiedUpdateVersion" ||
                            kv.first == "uiLanguage" ||
+                           kv.first == "uiTheme" ||
                            kv.first == "showCompletionNotification" ||
                            kv.first == "autoOpenOutputFolder" ||
                            kv.first == "previewPaneRatio";
@@ -385,6 +399,7 @@ bool SettingsStore::Save(const Settings& settings) {
     root.Set("lastNotifiedUpdateVersion",
              json::Value(settings.lastNotifiedUpdateVersion));
     root.Set("uiLanguage", json::Value(settings.uiLanguage));
+    root.Set("uiTheme", json::Value(settings.uiTheme));
     root.Set("showCompletionNotification", json::Value(settings.showCompletionNotification));
     root.Set("autoOpenOutputFolder", json::Value(settings.autoOpenOutputFolder));
     root.Set("previewPaneRatio", json::Value(settings.previewPaneRatio));

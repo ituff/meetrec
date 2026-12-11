@@ -12,7 +12,7 @@ namespace {
 
 constexpr wchar_t kDownloadClassName[] = L"VsrModelDownloadWindow";
 
-Gdiplus::Color TrackColor() { return Gdiplus::Color(255, 232, 236, 242); }
+Gdiplus::Color TrackColor() { return ui::colors::ToggleOff(); }
 
 } // namespace
 
@@ -56,6 +56,7 @@ bool ModelDownloadWindow::EnsureWindow() {
                             nullptr, instance, this);
     if (hwnd_ == nullptr) return false;
     SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    ui::ApplyDarkTitleBar(hwnd_, ui::theme::IsDark());
     UpdateLayout();
     return true;
 }

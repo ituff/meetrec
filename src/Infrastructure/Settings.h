@@ -57,7 +57,9 @@ struct Settings {
     // labels for zero CPU cost while the meeting is recorded. Ignored when
     // generateTranscript is on: the live session already writes the same
     // files, and keeping both enabled must not run the job twice.
-    bool generateTranscriptAfterRecording = false;
+    // On by default: a recording without subtitles is the exception, not the
+    // rule, and the job runs after the meeting so it costs nothing live.
+    bool generateTranscriptAfterRecording = true;
     // Show the live caption overlay while a transcript-enabled recording is
     // active. Requires generateTranscript.
     bool showLiveCaptions = true;
@@ -83,6 +85,9 @@ struct Settings {
     // UI language: "system" follows the Windows display language; "zh-CN" and
     // "en-US" are explicit overrides. Unknown values fall back to "system".
     std::string uiLanguage = "system";
+    // UI theme: "system" follows the Windows app light/dark preference;
+    // "light" and "dark" pin it. Unknown values fall back to "system".
+    std::string uiTheme = "system";
     // Post-recording behavior (Settings > General).
     bool showCompletionNotification = true;
     bool autoOpenOutputFolder = true;

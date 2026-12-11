@@ -175,6 +175,8 @@ private:
         Gdiplus::RectF resultIcon;
         Gdiplus::RectF resultTitle;
         Gdiplus::RectF resultSub;
+        Gdiplus::RectF resultProgress;
+        Gdiplus::RectF resultProgressHint;
         Gdiplus::RectF resultThumb;
         Gdiplus::RectF resultPlay;
         Gdiplus::RectF resultDetails;
@@ -210,6 +212,9 @@ private:
     void UpdateLayout();
     void UpdatePreviewChild();
     void InvalidateAll();
+    // Repaints every window of this thread after a palette change (the theme is
+    // process-global, so open dialogs must redraw too).
+    void RepaintAllWindows();
     void Paint(HDC targetDc = nullptr);
     void Draw(Gdiplus::Graphics& graphics, int width, int height);
     void DrawTitleBar(Gdiplus::Graphics& graphics);
@@ -236,6 +241,9 @@ private:
     void SetFocusHit(Hit hit, bool keyboard);
 
     void ShowSettingsPage(int page);
+    // Warns once per launch when post-recording subtitles are enabled but the
+    // speech model is not installed.
+    void MaybeWarnMissingModel();
     void StartUpdateCheck(bool manual);
     void ShowUpdateDialog();
     void OpenUpdateWindow();
@@ -303,6 +311,10 @@ private:
     void EnsurePostTranscriptService();
     void UpdatePostTranscriptStatus(const StatusSnapshot& snap);
     void HandlePostTranscriptResult(const PostTranscriptResult& result);
+    // True while the background subtitle worker still owns a job (running or
+    // queued). Closing the app aborts that job, so the exit paths confirm first.
+    bool PostTranscriptBusy() const;
+    bool ConfirmCloseWhilePostTranscriptRuns();
 
     static bool CaptureWindowThumbnail(HWND window, std::vector<std::uint8_t>& outBgra,
                                        UINT& outWidth, UINT& outHeight);
@@ -356,15 +368,23 @@ private:
     bool systemAudio_ = false;
     bool microphone_ = false;
     bool generateTranscript_ = false;
-    bool generateTranscriptAfterRecording_ = false;
+    bool generateTranscriptAfterRecording_ = true;
     // Snapshot of the transcript mode actually used by the active recording.
     // Settings can change while recording; the stop path must follow the mode
     // the session started with. When both options were on, the live session
     // owns the transcript and the post job stays off.
     bool activePostTranscript_ = false;
+    // The setting asked for post-recording subtitles but the model pack is not
+    // installed. The recording runs anyway; the result card says why there are
+    // no subtitles instead of reporting a generation failure.
+    bool postTranscriptNoModel_ = false;
+    // Startup reminder for a missing model pack: shown once per launch.
+    bool modelWarningShown_ = false;
     std::unique_ptr<PostTranscriptService> postTranscript_;
     PostTranscriptUi postTranscriptUi_ = PostTranscriptUi::None;
     std::wstring postTranscriptUiText_;
+    // 0..1, mirrored from the service so the result page can draw a real bar.
+    double postTranscriptProgress_ = 0.0;
     bool showLiveCaptions_ = true;
     std::string captionFont_ = "yahei";
     int captionFontSize_ = 22;

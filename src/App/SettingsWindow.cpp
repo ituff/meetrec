@@ -23,6 +23,7 @@
 
 #include "AppMenu.h"
 #include "Application.h"
+#include "MessageDialog.h"
 #include "ModelDownloadWindow.h"
 #include "Version.h"
 
@@ -51,6 +52,7 @@ constexpr UINT kCmdCaptionSizeBase = 3060;
 constexpr UINT kCmdCaptionColorBase = 3070;
 constexpr UINT kCmdCaptionPositionBase = 3080;
 constexpr UINT kCmdTranslationLanguageBase = 3090;
+constexpr UINT kCmdThemeBase = 3100;
 
 bool InRect(const RECT& rect, POINT point) {
     return point.x >= rect.left && point.x < rect.right && point.y >= rect.top &&
@@ -69,7 +71,7 @@ SettingsWindow::~SettingsWindow() {
         hwnd_ = nullptr;
     }
     if (editFont_ != nullptr) DeleteObject(editFont_);
-    if (whiteBrush_ != nullptr) DeleteObject(whiteBrush_);
+    if (editBrush_ != nullptr) DeleteObject(editBrush_);
     if (memDc_ != nullptr) DeleteDC(memDc_);
     if (memBmp_ != nullptr) DeleteObject(memBmp_);
     fonts_.Destroy();
@@ -135,7 +137,6 @@ void SettingsWindow::CreateWindowIfNeeded() {
                             i18n::CurrentLanguage() == i18n::Language::ZhCn
                                 ? L"Microsoft YaHei UI"
                                 : L"Segoe UI");
-    whiteBrush_ = CreateSolidBrush(RGB(255, 255, 255));
 
     MONITORINFO info = {};
     info.cbSize = sizeof(info);
@@ -160,6 +161,7 @@ void SettingsWindow::CreateWindowIfNeeded() {
     SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     DWORD corner = DWMWCP_ROUND;
     DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    ui::ApplyDarkTitleBar(hwnd_, ui::theme::IsDark());
 
     pathEdit_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0,
                                 hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPathEditId)), instance,
@@ -360,6 +362,10 @@ void SettingsWindow::UpdateLayout() {
             Gdiplus::RectF(contentX, contentTop + S(356), contentWidth, S(18));
         layout.languageField =
             Gdiplus::RectF(contentX, contentTop + S(380), S(240), S(34));
+        layout.themeLabel =
+            Gdiplus::RectF(contentX, contentTop + S(424), contentWidth, S(18));
+        layout.themeField =
+            Gdiplus::RectF(contentX, contentTop + S(448), S(240), S(34));
     } else if (page_ == Page::Audio) {
         layout.audioHint = Gdiplus::RectF(contentX, contentTop, contentWidth, S(42));
         for (int i = 0; i < 2; ++i) {
@@ -522,6 +528,7 @@ void SettingsWindow::BuildHits() {
                            layout_.autoUpdateLabel.GetRight() - layout_.autoUpdateBox.X,
                            layout_.autoUpdateBox.Height));
         add(Hit::Language, layout_.languageField);
+        add(Hit::Theme, layout_.themeField);
     } else if (page_ == Page::Audio) {
         add(Hit::SystemAudio, layout_.audioToggle[0]);
         add(Hit::OutputDevice, layout_.audioDevice[0]);
@@ -656,9 +663,12 @@ void SettingsWindow::Activate(Hit id) {
         case Hit::Language:
             ShowLanguageMenu();
             break;
+        case Hit::Theme:
+            ShowThemeMenu();
+            break;
         case Hit::LiveCaptions:
             if (!settings_.generateTranscript) {
-                MessageBoxW(hwnd_,
+                ui::dialog::Show(hwnd_,
                             i18n::Text(i18n::Str::SettingsLiveCaptionsNeedsTranscript),
                             i18n::Text(i18n::Str::SettingsLiveCaptions),
                             MB_OK | MB_ICONINFORMATION);
@@ -686,7 +696,7 @@ void SettingsWindow::Activate(Hit id) {
             break;
         case Hit::Translation:
             if (!settings_.generateTranscript || !settings_.showLiveCaptions) {
-                MessageBoxW(hwnd_,
+                ui::dialog::Show(hwnd_,
                             i18n::Text(i18n::Str::SettingsTranslationNeedsCaptions),
                             i18n::Text(i18n::Str::SettingsTranslation),
                             MB_OK | MB_ICONINFORMATION);
@@ -703,7 +713,7 @@ void SettingsWindow::Activate(Hit id) {
             const bool enabling = !settings_.generateTranscript;
             if (enabling) {
                 if (!settings_.recordSystemAudio && !settings_.recordMicrophone) {
-                    MessageBoxW(hwnd_,
+                    ui::dialog::Show(hwnd_,
                                 i18n::Text(i18n::Str::SettingsTranscriptAudioRequired),
                                 i18n::Text(i18n::Str::SettingsTranscript),
                                 MB_OK | MB_ICONINFORMATION);
@@ -711,7 +721,7 @@ void SettingsWindow::Activate(Hit id) {
                 }
                 RefreshSpeechModelStatus();
                 if (!speechModelReady_) {
-                    const int choice = MessageBoxW(
+                    const int choice = ui::dialog::Show(
                         hwnd_, i18n::Text(i18n::Str::ModelDownloadPromptBody),
                         i18n::Text(i18n::Str::ModelDownloadPromptTitle),
                         MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
@@ -731,7 +741,7 @@ void SettingsWindow::Activate(Hit id) {
             const bool enabling = !settings_.generateTranscriptAfterRecording;
             if (enabling) {
                 if (!settings_.recordSystemAudio && !settings_.recordMicrophone) {
-                    MessageBoxW(hwnd_,
+                    ui::dialog::Show(hwnd_,
                                 i18n::Text(i18n::Str::SettingsTranscriptAudioRequired),
                                 i18n::Text(i18n::Str::SettingsPostTranscript),
                                 MB_OK | MB_ICONINFORMATION);
@@ -739,7 +749,7 @@ void SettingsWindow::Activate(Hit id) {
                 }
                 RefreshSpeechModelStatus();
                 if (!speechModelReady_) {
-                    const int choice = MessageBoxW(
+                    const int choice = ui::dialog::Show(
                         hwnd_, i18n::Text(i18n::Str::ModelDownloadPromptBody),
                         i18n::Text(i18n::Str::ModelDownloadPromptTitle),
                         MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
@@ -849,8 +859,31 @@ void SettingsWindow::ShowLanguageMenu() {
     ApplyLanguage();
 }
 
-void SettingsWindow::ShowQualityMenu() {
-    int current = settings_.preset == QualityPresetName::Low
+void SettingsWindow::ShowThemeMenu() {
+    const ui::ThemeMode mode = ui::theme::ModeFromString(settings_.uiTheme);
+    const int current = mode == ui::ThemeMode::Dark ? 2 : (mode == ui::ThemeMode::Light ? 1 : 0);
+    std::vector<menu::Item> items;
+    items.push_back({i18n::Text(i18n::Str::ThemeSystem), L"", ui::Icon::None,
+                     kCmdThemeBase, true, current == 0, false, false});
+    items.push_back({i18n::Text(i18n::Str::ThemeLight), L"", ui::Icon::None,
+                     kCmdThemeBase + 1, true, current == 1, false, false});
+    items.push_back({i18n::Text(i18n::Str::ThemeDark), L"", ui::Icon::None,
+                     kCmdThemeBase + 2, true, current == 2, false, false});
+    POINT point = {static_cast<LONG>(layout_.themeField.X),
+                   static_cast<LONG>(layout_.themeField.GetBottom())};
+    ClientToScreen(hwnd_, &point);
+    const UINT command =
+        static_cast<UINT>(menu::Show(hwnd_, point, items, fonts_, false));
+    if (command < kCmdThemeBase) return;
+    const UINT index = command - kCmdThemeBase;
+    settings_.uiTheme = index == 1 ? "light" : (index == 2 ? "dark" : "system");
+    // Apply before saving so the repaint that follows already uses the palette.
+    ui::theme::Apply(ui::theme::ModeFromString(settings_.uiTheme));
+    SaveAndNotify();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void SettingsWindow::ShowQualityMenu() {    int current = settings_.preset == QualityPresetName::Low
                       ? 0
                       : (settings_.preset == QualityPresetName::High ? 2 : 1);
     std::vector<menu::Item> items;
@@ -1034,6 +1067,13 @@ void SettingsWindow::ShowModelDownload() {
     modelDownload_->Show();
 }
 
+void SettingsWindow::StartModelDownload() {
+    if (hwnd_ == nullptr) return;
+    // Leave pendingModelEnable_ alone: the caller already had the option on, so
+    // a completed download must not flip any checkbox behind the user's back.
+    ShowModelDownload();
+}
+
 void SettingsWindow::ShowTranslationLanguageMenu() {
     const struct {
         const char* code;
@@ -1163,12 +1203,12 @@ void SettingsWindow::ShowDiagnostics() {
     if (package) {
         const std::wstring body =
             i18n::Format(i18n::Str::DiagnosticsCreatedBody, {package.Value().wstring()});
-        MessageBoxW(hwnd_, body.c_str(), i18n::Text(i18n::Str::DiagnosticsCreated),
+        ui::dialog::Show(hwnd_, body.c_str(), i18n::Text(i18n::Str::DiagnosticsCreated),
                     MB_OK | MB_ICONINFORMATION);
     } else {
         const std::wstring body =
             i18n::Format(i18n::Str::DiagnosticsFailedBody, {LogDir().wstring()});
-        MessageBoxW(hwnd_, body.c_str(), i18n::Text(i18n::Str::DiagnosticsFailed),
+        ui::dialog::Show(hwnd_, body.c_str(), i18n::Text(i18n::Str::DiagnosticsFailed),
                     MB_OK | MB_ICONWARNING);
     }
 }
@@ -1344,10 +1384,19 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
         case WM_CTLCOLOREDIT: {
+            // The path edit is a native control over a hand-drawn field; keep
+            // its colors on the active palette (and follow theme switches,
+            // because the brush is re-created whenever the surface changes).
             HDC dc = reinterpret_cast<HDC>(wp);
-            SetTextColor(dc, RGB(31, 35, 41));
-            SetBkColor(dc, RGB(255, 255, 255));
-            return reinterpret_cast<LRESULT>(whiteBrush_);
+            const COLORREF surface = ui::colors::Surface().ToCOLORREF();
+            if (editBrush_ == nullptr || editBrushColor_ != surface) {
+                if (editBrush_ != nullptr) DeleteObject(editBrush_);
+                editBrush_ = CreateSolidBrush(surface);
+                editBrushColor_ = surface;
+            }
+            SetTextColor(dc, ui::colors::Text().ToCOLORREF());
+            SetBkColor(dc, surface);
+            return reinterpret_cast<LRESULT>(editBrush_);
         }
         case WM_MEASUREITEM:
             if (menu::HandleMeasureItem(reinterpret_cast<MEASUREITEMSTRUCT*>(lp), fonts_)) {
@@ -1611,6 +1660,15 @@ void SettingsWindow::DrawGeneral(Gdiplus::Graphics& graphics) {
     else if (settings_.uiLanguage == "en-US") languageLabel = i18n::Text(i18n::Str::LanguageEnglish);
     else languageLabel = i18n::Text(i18n::Str::LanguageSystem);
     DrawField(graphics, layout_.languageField, languageLabel, hover_ == Hit::Language);
+
+    ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::SettingsTheme),
+                 layout_.themeLabel, ui::FontRole::BodyStrong, ui::colors::Text(),
+                 ui::Align::Near, ui::VAlign::Center, false);
+    const ui::ThemeMode themeMode = ui::theme::ModeFromString(settings_.uiTheme);
+    std::wstring themeLabel = i18n::Text(i18n::Str::ThemeSystem);
+    if (themeMode == ui::ThemeMode::Light) themeLabel = i18n::Text(i18n::Str::ThemeLight);
+    else if (themeMode == ui::ThemeMode::Dark) themeLabel = i18n::Text(i18n::Str::ThemeDark);
+    DrawField(graphics, layout_.themeField, themeLabel, hover_ == Hit::Theme);
     (void)S;
 }
 
@@ -1698,9 +1756,17 @@ void SettingsWindow::DrawCaptions(Gdiplus::Graphics& graphics) {
     DrawCheckRow(graphics, layout_.postTranscriptBox, layout_.postTranscriptLabel,
                  i18n::Text(i18n::Str::SettingsPostTranscript),
                  settings_.generateTranscriptAfterRecording, Hit::PostTranscript);
-    ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::SettingsPostTranscriptNote),
+    // The option is on by default, so a machine without the model pack needs to
+    // see why no subtitles will appear instead of a silently inert checkbox.
+    const bool postModelMissing =
+        settings_.generateTranscriptAfterRecording && !speechModelReady_;
+    ui::DrawText(graphics, fonts_,
+                 i18n::Text(postModelMissing ? i18n::Str::SettingsPostTranscriptNoModel
+                                             : i18n::Str::SettingsPostTranscriptNote),
                  layout_.postTranscriptNote, ui::FontRole::Small,
-                 ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center, true);
+                 postModelMissing ? ui::colors::WarningText()
+                                  : ui::colors::TextSecondary(),
+                 ui::Align::Near, ui::VAlign::Center, true);
 
     ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::SettingsCaptionStyle),
                  layout_.captionStyleLabel, ui::FontRole::BodyStrong, ui::colors::Text(),

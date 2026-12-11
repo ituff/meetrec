@@ -6,13 +6,13 @@
 #pragma once
 
 #define VSR_APP_VERSION_MAJOR 1
-#define VSR_APP_VERSION_MINOR 7
-#define VSR_APP_VERSION_PATCH 1
+#define VSR_APP_VERSION_MINOR 8
+#define VSR_APP_VERSION_PATCH 0
 
 // RC syntax: FILEVERSION/PRODUCTVERSION take comma-separated numbers.
-#define VSR_APP_VERSION_FILE 1,7,1,0
+#define VSR_APP_VERSION_FILE 1,8,0,0
 // RC string values (no L prefix).
-#define VSR_APP_VERSION_STR "1.7.1.0"
+#define VSR_APP_VERSION_STR "1.8.0.0"
 // UI, --version, and updater display/compare.
-#define VSR_APP_VERSION_W L"1.7.1"
-#define VSR_APP_VERSION_UTF8 "1.7.1"
+#define VSR_APP_VERSION_W L"1.8.0"
+#define VSR_APP_VERSION_UTF8 "1.8.0"

@@ -72,7 +72,12 @@ HDR/H.265/AV1/4K. See [docs/known-limitations.md](docs/known-limitations.md).
 - **Compress older recordings** (title-bar **Compress videos** button or tray
   menu): re-encode existing MP4/MKV screen recordings from any app with the same
   screen-content recipe, at below-normal priority and paused while MeetRec is recording.
-  Originals are never modified; output is `<name>-min.mp4`.
+  Originals are never modified; output is `<name>-min.mp4`. The window's **Task**
+  dropdown offers *Compress only* / *Subtitles only* / *Compress + subtitles*; the
+  subtitle modes reuse the local SenseVoice model and write `.srt` / `.txt` next to
+  each video, and "compress + subtitles" chains the transcription automatically once
+  compression finishes (the row status flows from compression progress to subtitle
+  progress).
 - **Local meeting transcript (P1, opt-in)**: with the SenseVoiceSmall int8 model pack,
   MeetRec recognizes the two audio sources independently and writes a speaker-labelled
   `<recording>.srt` and `.txt` next to the MP4, and shows a sentence-level click-through
@@ -82,9 +87,9 @@ HDR/H.265/AV1/4K. See [docs/known-limitations.md](docs/known-limitations.md).
   and translation together; only the recognized text is sent online, never audio. Everything
   else runs on this PC. Toggle captions from the footer **CC icon** button (hover for a hint), Settings → Captions,
   the tray menu, or `Ctrl+Alt+S`; font, size, text color and anchor are configurable.
-  A separate **Generate subtitles after recording** option skips recognition during the
-  meeting and transcribes the saved MP4 in the background instead (no speaker labels); when
-  the live transcript is also on, the live session keeps the job.
+  A separate **Generate subtitles after recording** option (**on by default**) skips recognition
+  during the meeting and transcribes the saved MP4 in the background instead (no speaker labels);
+  when the live transcript is also on, the live session keeps the job.
 - **Window picker** with search, app icons and a **Meeting apps only** filter (Teams, Zoom,
   Tencent Meeting/Wemeet, VooV, DingTalk, Feishu/Lark, WeCom, Webex, Skype, GoToMeeting,
   BlueJeans, Huawei Cloud Meeting, Google Meet in a browser).
@@ -97,6 +102,14 @@ HDR/H.265/AV1/4K. See [docs/known-limitations.md](docs/known-limitations.md).
   language by default and can be overridden in **Settings → General → Language**
   (`system` / `zh-CN` / `en-US`). Stable `VSR-*` error codes gain localized
   titles/explanations.
+- **Light and dark UI**: every window is hand-drawn from one palette, so **Settings → General →
+  Theme** (`system` / `light` / `dark`) repaints all open windows at once. `system` follows the
+  Windows app light/dark preference and switches live on `WM_SETTINGCHANGE`; native pieces
+  (path edit box, DWM window frame) follow the same palette.
+- **One dialog style everywhere**: prompts, warnings and confirmations no longer come from the
+  system `MessageBox`. They are drawn by the same engine (rounded corners, theme-aware surface,
+  severity-coloured icon, right-aligned buttons, Esc/Enter/Tab), so dark mode never flashes a
+  white system dialog.
 - **Keyboard accessible**: Tab/Shift+Tab, Enter/Space, arrow keys on dropdowns, Esc; menus use
   native `TrackPopupMenu` semantics.
 
@@ -139,7 +152,7 @@ for the full walkthrough.
 
 ### Subtitles generated after the recording
 
-Settings → Captions also has **Generate subtitles after recording** (off by default). With
+Settings → Captions also has **Generate subtitles after recording** (**on by default**). With
 it on and the live transcript off, the meeting is recorded without any speech CPU cost. Once
 the MP4 is finalized, MeetRec decodes its audio track with the bundled ffmpeg and runs the
 same VAD + SenseVoice pipeline on a background worker, writing `<recording>.srt`/`.txt`
@@ -150,6 +163,12 @@ chunks whenever a new recording is active, so the meeting always wins.
   carry "Them"/"Me" labels. Enable the live transcript instead when speaker labels matter.
 - If **Save a meeting transcript while recording** is enabled too, the live session writes
   the transcript and no second pass runs (current behavior).
+- If the setting is on but the model pack is missing, MeetRec says so **at startup** and offers
+  to download it, instead of letting the first recording finish without subtitles.
+- An explicit "off" is preserved across upgrades: only installs that never touched the option
+  pick up the new default.
+- When the model pack is missing the job is skipped and the result card says so, instead of
+  reporting a generation failure after every recording.
 - The job runs in-process: closing MeetRec cancels it and discards the partial journal.
 - `MeetRec --transcribe-recording <mp4>` runs the same path headlessly for QA.
 
@@ -411,14 +430,18 @@ audit is kept in [docs/sample-audit-idd.md](docs/sample-audit-idd.md).
   MP4/MKV 用同一套屏幕内容编码配方重新压小;转码以低优先级运行,MeetRec 录制期间自动暂停。
   原文件不会被修改,输出为 `<原名>-min.mp4`。可选**硬件加速**(自动检测 Intel QSV / NVIDIA
   NVENC / AMD AMF),默认仍用 CPU 编码以保证文件最小;硬件编码失败会自动回退。
+  窗口内的**「任务」**下拉框可选 **仅压缩视频** / **仅生成字幕** / **压缩并生成字幕**:
+  后两者复用本地 SenseVoice 模型,把 `.srt` / `.txt` 写在视频同目录;选「压缩并生成字幕」时
+  压缩完成后自动接着转写字幕,行内状态会从压缩进度衔接到字幕进度。
 - **本地会议转录(P1,可选)**:首次开启时程序会提示下载 SenseVoiceSmall int8 模型
   (约 155 MB,带进度条和取消),之后分别识别系统声音(对方)和麦克风(我),录制结束在 MP4
   旁生成带说话人标签的 `<录制名>.srt` 与 `.txt`,并在录制窗口上方显示句级、可点击穿透的
   实时字幕。可选**实时翻译**(Bing/Edge 免费接口,目标语言可选),浮层同时显示原文与译文;
   只有识别出的文字会发到在线服务,音频不会上传。其余识别全程本机完成;可用主界面底部的字幕图标
   按钮(悬停显示提示)、托盘菜单或 `Ctrl+Alt+S` 开关字幕;字体、字号、颜色、位置和翻译在
-  「设置 → 字幕」中调整。另有**「录制结束后自动生成字幕」**选项:会议期间不做识别,录制
-  完成后再后台转写录像(不标注说话人);与实时转录同时开启时仍由实时转录负责。
+  「设置 → 字幕」中调整。另有**「录制结束后自动生成字幕」**选项(**默认开启**):会议期间不做
+  识别,录制完成后再后台转写录像(不标注说话人);与实时转录同时开启时仍由实时转录负责。
+  未安装模型时会跳过并在结果卡说明原因,不会把每次录制都报成「字幕生成失败」。
 - **窗口选择器**:支持搜索、应用图标,以及**「只看会议应用」筛选**(Teams、Zoom、腾讯会议、
   VooV、钉钉、飞书、企业微信、Webex、Skype、GoToMeeting、BlueJeans、华为云会议、浏览器
   Google Meet)。
@@ -428,6 +451,13 @@ audit is kept in [docs/sample-audit-idd.md](docs/sample-audit-idd.md).
 - **中英文界面**:简体中文为主语言,内置英文;默认跟随 Windows 显示语言,可在
   **设置 → 常规 → 语言** 覆盖(`system` / `zh-CN` / `en-US`)。错误码保留稳定的 `VSR-*`
   标识,并提供本地化的标题与说明。
+- **浅色 / 深色界面**:所有窗口都由同一套调色板自绘,**设置 → 常规 → 外观主题**
+  (`跟随系统` / `浅色` / `深色`)会立刻重绘所有已打开的窗口;`跟随系统` 读取 Windows 的
+  应用深浅色设置,并在 `WM_SETTINGCHANGE` 时自动切换。原生控件(路径输入框)与 DWM 窗口边框
+  也跟随同一套颜色。
+- **统一的对话框**:提示、警告与确认框不再使用系统 `MessageBox`,而是同一套自绘弹窗
+  (圆角、深浅色一致、按严重程度着色图标、按钮右对齐、Esc/Enter/Tab 可用),因此深色模式下
+  也不会突然跳出一块白色系统对话框。
 - **键盘可达**:Tab/Shift+Tab 移动焦点,Enter/Space 激活,方向键操作下拉框,Esc 关闭;
   菜单使用原生 `TrackPopupMenu` 语义。
 
@@ -464,15 +494,19 @@ audit is kept in [docs/sample-audit-idd.md](docs/sample-audit-idd.md).
 
 ### 录制结束后生成字幕
 
-「设置 → 字幕」里还有**「录制结束后自动生成字幕」**(默认关闭)。开启且不开启实时转录时,
+「设置 → 字幕」里还有**「录制结束后自动生成字幕」**(**默认开启**)。开启且不开启实时转录时,
 会议录制期间完全不做语音识别;MP4 完成后程序用内置 ffmpeg 解码录像音轨,在后台用同一套
-VAD + SenseVoice 识别并写入 MP4 旁的同名 `.srt`/`.txt`。结果卡显示排队/生成中/完成,
-新录制开始时会暂停后台任务,保证会议优先。
+VAD + SenseVoice 识别并写入 MP4 旁的同名 `.srt`/`.txt`。结果卡用进度条显示排队/生成中/完成,
+并提示生成期间不要关闭程序;新录制开始时会暂停后台任务,保证会议优先。
 
 - 录像音轨是系统声音与麦克风的**混合**轨,因此这种字幕没有「对方 / 我」标签;需要区分
   说话人时请使用实时转录。
+- **升级不会覆盖你的选择**:之前手动关过这个选项的,`settings.json` 里的 `false` 会继续生效;
+  只有从未设置过的新安装才使用新的默认值。
+- 启动时若该选项开着但本机没有识别模型,程序会弹窗提醒并可直接下载,避免录完才发现没有字幕。
 - 若同时开启**「录制时生成本地转录稿」**,由实时会话负责生成,不会再跑第二遍(保持现状)。
-- 任务在进程内运行:退出 MeetRec 会取消任务并清理未完成的 `.partial.srt`。
+- 任务在进程内运行:字幕生成期间关闭 MeetRec 会先弹窗二次确认,确认后取消任务并清理未完成的
+  `.partial.srt`。
 - `MeetRec --transcribe-recording <mp4>` 可在命令行跑同一条路径,便于验证。
 
 ## 下载与运行

@@ -340,8 +340,14 @@ VSR_TEST(Transcode, FileAddedAfterFinishedBatchWaitsForStart) {
     VSR_CHECK(service.Add(first, {}) != 0);
     service.Start(Quality::Standard, Resolution::Keep);
 
+    // Probing spawns ffprobe with a 15 s child timeout, and a cold antivirus
+    // scan of that binary can eat most of it on a loaded machine. Wait longer
+    // than the child timeout so this asserts the state transition rather than
+    // how fast the probe happened to return.
+    constexpr int kProbeWaitIterations = 1200;  // 1200 * 25 ms = 30 s
+
     bool finished = false;
-    for (int i = 0; i < 400 && !finished; ++i) {
+    for (int i = 0; i < kProbeWaitIterations && !finished; ++i) {
         const ServiceSnapshot snapshot = service.Snapshot();
         finished = snapshot.jobs.size() == 1 &&
                    (snapshot.jobs[0].state == JobState::Failed ||
@@ -354,7 +360,7 @@ VSR_TEST(Transcode, FileAddedAfterFinishedBatchWaitsForStart) {
     // caller starts the next batch explicitly.
     VSR_CHECK(service.Add(second, {}) != 0);
     bool probed = false;
-    for (int i = 0; i < 400 && !probed; ++i) {
+    for (int i = 0; i < kProbeWaitIterations && !probed; ++i) {
         const ServiceSnapshot snapshot = service.Snapshot();
         probed = snapshot.jobs.size() == 2 && snapshot.jobs[1].probed;
         std::this_thread::sleep_for(std::chrono::milliseconds(25));

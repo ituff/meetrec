@@ -30,6 +30,9 @@ public:
 
     void Show(Page page);
     void ShowPage(Page page);
+    // Starts the model download from outside the window (the startup reminder
+    // for a missing model pack). Opens the captions page first.
+    void StartModelDownload();
     bool IsOpen() const { return hwnd_ != nullptr; }
     HWND Hwnd() const noexcept { return hwnd_; }
 
@@ -54,6 +57,7 @@ private:
         MinimizeTray,
         AutoUpdate,
         Language,
+        Theme,
         Transcript,
         PostTranscript,
         LiveCaptions,
@@ -111,6 +115,8 @@ private:
         Gdiplus::RectF autoUpdateNote;
         Gdiplus::RectF languageLabel;
         Gdiplus::RectF languageField;
+        Gdiplus::RectF themeLabel;
+        Gdiplus::RectF themeField;
         Gdiplus::RectF transcriptBox;
         Gdiplus::RectF transcriptLabel;
         Gdiplus::RectF transcriptNote;
@@ -206,6 +212,7 @@ private:
                        const Gdiplus::RectF& title, const Gdiplus::RectF& toggle,
                        const std::wstring& label, bool on, Hit id);
     void ShowLanguageMenu();
+    void ShowThemeMenu();
     void ShowQualityMenu();
     void ShowEncoderMenu();
     void ShowDeviceMenu(bool output);
@@ -250,7 +257,8 @@ private:
     bool loadingEdit_ = false;
     bool browseRunning_ = false;
     HFONT editFont_ = nullptr;
-    HBRUSH whiteBrush_ = nullptr;
+    HBRUSH editBrush_ = nullptr;
+    COLORREF editBrushColor_ = CLR_INVALID;
     HDC memDc_ = nullptr;
     HBITMAP memBmp_ = nullptr;
     int memWidth_ = 0;

@@ -279,6 +279,12 @@ struct PostTranscriptService::Impl {
     std::atomic<bool> done{false};
 };
 
+bool PostTranscriptModelReady(const std::wstring& speechModelDirectory) {
+    const speech::SpeechModelStatus status = speech::LocateSpeechModel(
+        std::filesystem::path(speechModelDirectory));
+    return status.ready;
+}
+
 PostTranscriptService::PostTranscriptService() : impl_(std::make_shared<Impl>()) {
     worker_ = std::thread([impl = impl_] { RunWorker(impl); });
 }
@@ -326,6 +332,20 @@ bool PostTranscriptService::Enqueue(const PostTranscriptRequest& request) {
 
 void PostTranscriptService::Suspend(bool suspended) noexcept {
     if (impl_ != nullptr) impl_->suspended.store(suspended, std::memory_order_relaxed);
+}
+
+void PostTranscriptService::Remove(const std::filesystem::path& recording) {
+    if (impl_ == nullptr || recording.empty()) return;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->queue.erase(
+        std::remove_if(impl_->queue.begin(), impl_->queue.end(),
+                       [&recording](const PostTranscriptRequest& request) {
+                           return request.recording == recording;
+                       }),
+        impl_->queue.end());
+    if (impl_->activeRecording == recording) {
+        impl_->jobCancel.store(true, std::memory_order_release);
+    }
 }
 
 void PostTranscriptService::Cancel() {

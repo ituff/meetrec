@@ -34,6 +34,7 @@
 #include "Application.h"
 #include "CaptionTranslator.h"
 #include "CompressWindow.h"
+#include "MessageDialog.h"
 #include "PostTranscript.h"
 #include "PreviewPanel.h"
 #include "SettingsWindow.h"
@@ -55,6 +56,8 @@ constexpr UINT WM_APP_THUMBNAIL = WM_APP + 4;
 constexpr UINT WM_APP_SETTINGS_CHANGED = WM_APP + 5;
 constexpr UINT WM_APP_PICKER_RESULT = WM_APP + 6;
 constexpr UINT WM_APP_UPDATE_CHECK_RESULT = WM_APP + 7;
+// Deferred to the message loop: a modal dialog must not open inside WM_CREATE.
+constexpr UINT WM_APP_STARTUP_MODEL_CHECK = WM_APP + 8;
 constexpr int kAppIconResource = 1;
 
 constexpr UINT kCmdQualityBase = 2000;
@@ -236,8 +239,7 @@ bool MainWindow::Create() {
     // fully ours, so the system caption is removed in WM_NCCALCSIZE.
     DWORD corner = DWMWCP_ROUND;
     DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-    BOOL dark = FALSE;
-    DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+    ui::ApplyDarkTitleBar(hwnd_, ui::theme::IsDark());
     MARGINS margins = {1, 1, 1, 1};
     DwmExtendFrameIntoClientArea(hwnd_, &margins);
 
@@ -327,6 +329,9 @@ void MainWindow::OnCreate() {
     activateMessage_ = RegisterWindowMessageW(L"VsrActivateExistingInstance");
     taskbarCreatedMessage_ = RegisterWindowMessageW(L"TaskbarCreated");
     UpdateWindowTitle();
+    // Post-recording subtitles are on by default; if the model pack is missing
+    // the user only finds out after their first recording, so say it up front.
+    PostMessageW(hwnd_, WM_APP_STARTUP_MODEL_CHECK, 0, 0);
     PersistSettings();
 }
 
@@ -428,6 +433,14 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             OnDpiChanged(newDpi);
             return 0;
         }
+        case WM_SETTINGCHANGE:
+            // The Windows "app mode" light/dark switch lands here. Only the
+            // "follow system" theme reacts; an explicit choice stays put.
+            if (ui::theme::Mode() == ui::ThemeMode::System &&
+                ui::theme::RefreshFromSystem()) {
+                RepaintAllWindows();
+            }
+            return 0;
         case WM_SIZE:
             if (wp != SIZE_MINIMIZED) {
                 UpdateLayout();
@@ -663,6 +676,9 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             if (wp == timerId_) OnTimer();
             return 0;
+        case WM_APP_STARTUP_MODEL_CHECK:
+            MaybeWarnMissingModel();
+            return 0;
         case WM_APP_BROWSE_RESULT: {
             browseRunning_.store(false);
             auto* picked = reinterpret_cast<std::wstring*>(lp);
@@ -721,7 +737,7 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (payload->manual) {
                     const std::wstring body = i18n::Format(
                         i18n::Str::UpdateCheckFailedBody, {payload->error});
-                    MessageBoxW(hwnd_, body.c_str(),
+                    ui::dialog::Show(hwnd_, body.c_str(),
                                 i18n::Text(i18n::Str::UpdateCheckFailedTitle),
                                 MB_OK | MB_ICONWARNING);
                 }
@@ -732,7 +748,7 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (payload->manual) {
                     const std::wstring body = i18n::Format(
                         i18n::Str::UpdateLatestBody, {VSR_APP_VERSION_W});
-                    MessageBoxW(hwnd_, body.c_str(),
+                    ui::dialog::Show(hwnd_, body.c_str(),
                                 i18n::Text(i18n::Str::UpdateLatestTitle),
                                 MB_OK | MB_ICONINFORMATION);
                 }
@@ -778,7 +794,7 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                 snap.state == AppState::Paused ||
                                 snap.state == AppState::Preparing;
             if (snap.state == AppState::Stopping) {
-                MessageBoxW(hwnd, i18n::Text(i18n::Str::SavingCloseBlocked),
+                ui::dialog::Show(hwnd, i18n::Text(i18n::Str::SavingCloseBlocked),
                             i18n::Text(i18n::Str::AppName), MB_OK | MB_ICONINFORMATION);
                 return 0;
             }
@@ -787,13 +803,17 @@ LRESULT MainWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     ShowWindow(hwnd, SW_HIDE);
                     return 0;
                 }
-                const int choice = MessageBoxW(
+                const int choice = ui::dialog::Show(
                     hwnd, i18n::Text(i18n::Str::ConfirmCloseRecordingBody),
                     i18n::Text(i18n::Str::ConfirmCloseRecordingTitle),
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
                 if (choice != IDYES) return 0;
-                (void)coordinator_.Stop(StopReason::User);
             }
+            // A background subtitle job is still writing files next to the
+            // recording; exiting now aborts it, so ask for a second,
+            // explicit confirmation before tearing the app down.
+            if (!ConfirmCloseWhilePostTranscriptRuns()) return 0;
+            if (active) (void)coordinator_.Stop(StopReason::User);
             DestroyWindow(hwnd);
             return 0;
         }
@@ -950,6 +970,15 @@ void MainWindow::OnTimer() {
                   false);
     }
     RefreshLevelMonitor();
+    // The subtitle bar has no measurable progress while ffmpeg decodes the
+    // recording audio; keep an indeterminate segment moving so the result page
+    // never looks frozen during that first phase.
+    if (page_ == Page::Result && postTranscriptProgress_ <= 0.0 &&
+        (postTranscriptUi_ == PostTranscriptUi::Queued ||
+         postTranscriptUi_ == PostTranscriptUi::Running)) {
+        spinnerAngle_ = std::fmod(spinnerAngle_ + 18.0f, 360.0f);
+        InvalidateAll();
+    }
     UpdatePostTranscriptStatus(snap);
     UpdateTray();
 }
@@ -979,7 +1008,8 @@ void MainWindow::UpdatePostTranscriptStatus(const StatusSnapshot& snap) {
     if (!status.running || page_ != Page::Result || resultPath_.empty()) return;
     if (std::filesystem::path(resultPath_) != status.recording) return;
 
-    const int percent = static_cast<int>(status.progress * 100.0);
+    postTranscriptProgress_ = std::clamp(status.progress, 0.0, 1.0);
+    const int percent = static_cast<int>(postTranscriptProgress_ * 100.0);
     const std::wstring text = i18n::Format(
         i18n::Str::ResultSubtitlesRunning, {std::to_wstring(percent)});
     if (postTranscriptUi_ != PostTranscriptUi::Running || postTranscriptUiText_ != text) {
@@ -1029,6 +1059,25 @@ void MainWindow::HandlePostTranscriptResult(const PostTranscriptResult& result) 
                   i18n::Text(i18n::Str::ToastSubtitlesFailedBody), true, false);
     }
     InvalidateAll();
+}
+
+bool MainWindow::PostTranscriptBusy() const {
+    if (postTranscript_ == nullptr) return false;
+    const PostTranscriptService::Status status = postTranscript_->GetStatus();
+    return status.running || status.queued > 0;
+}
+
+bool MainWindow::ConfirmCloseWhilePostTranscriptRuns() {
+    if (!PostTranscriptBusy()) return true;
+    const int choice = ui::dialog::Show(
+        hwnd_, i18n::Text(i18n::Str::ConfirmClosePostTranscriptBody),
+        i18n::Text(i18n::Str::ConfirmClosePostTranscriptTitle),
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+    if (choice != IDYES) return false;
+    // The user explicitly accepted losing the subtitles; stop the worker now
+    // instead of letting teardown wait on the current chunk.
+    postTranscript_->Cancel();
+    return true;
 }
 
 void MainWindow::ReapStopOperation() {
@@ -1215,11 +1264,11 @@ void MainWindow::DrawTargetSection(Gdiplus::Graphics& graphics, bool enabled) {
                                                  : i18n::Str::SectionTarget);
     ui::DrawSectionHeader(graphics, fonts_, layout_.targetBadge, 1, title,
                           enabled ? ui::colors::Primary()
-                                  : Gdiplus::Color(255, 195, 201, 212),
+                                  : ui::colors::ToggleOff(),
                           enabled ? ui::colors::Text() : ui::colors::TextTertiary());
 
     const Gdiplus::Color cardFill =
-        enabled ? Gdiplus::Color(255, 249, 250, 253) : ui::colors::SurfaceMuted();
+        enabled ? ui::colors::Surface() : ui::colors::SurfaceMuted();
     const Gdiplus::Color border = enabled ? ui::colors::Border() : ui::colors::Divider();
     ui::FillRoundRectWithBorder(graphics, layout_.targetCard, ui::ScaleF(10.0f, dpi_),
                                 cardFill, border);
@@ -1280,7 +1329,7 @@ void MainWindow::DrawAudioSection(Gdiplus::Graphics& graphics, bool enabled) {
     ui::DrawSectionHeader(graphics, fonts_, layout_.audioBadge, 2,
                           i18n::Text(i18n::Str::SectionAudio),
                           enabled ? ui::colors::Primary()
-                                  : Gdiplus::Color(255, 195, 201, 212),
+                                  : ui::colors::ToggleOff(),
                           enabled ? ui::colors::Text() : ui::colors::TextTertiary());
     ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::AudioHelp), layout_.audioHelp,
                  ui::FontRole::Small, enabled ? ui::colors::Primary()
@@ -1358,7 +1407,7 @@ void MainWindow::DrawOtherSection(Gdiplus::Graphics& graphics, bool enabled) {
     ui::DrawSectionHeader(graphics, fonts_, layout_.otherBadge, 3,
                           i18n::Text(i18n::Str::SectionOther),
                           enabled ? ui::colors::Primary()
-                                  : Gdiplus::Color(255, 195, 201, 212),
+                                  : ui::colors::ToggleOff(),
                           enabled ? ui::colors::Text() : ui::colors::TextTertiary());
 
     const Gdiplus::Color textColor =
@@ -1445,7 +1494,7 @@ void MainWindow::DrawPreviewColumn(Gdiplus::Graphics& graphics, bool enabled) {
                      ui::FontRole::Small, ui::colors::TextTertiary(), ui::Align::Center,
                      ui::VAlign::Center, false);
     } else {
-        ui::FillRoundRect(graphics, card, radius, Gdiplus::Color(255, 22, 26, 33));
+        ui::FillRoundRect(graphics, card, radius, ui::colors::MediaBg());
         if (preview_ == nullptr || !preview_->HasFrame()) {
             const bool active = IsActiveState(lastSnapshot_.state);
             const std::wstring hint =
@@ -1715,7 +1764,7 @@ void MainWindow::DrawResultPage(Gdiplus::Graphics& graphics) {
 
     const Gdiplus::RectF thumb = layout_.resultThumb;
     ui::FillRoundRect(graphics, thumb, ui::ScaleF(8.0f, dpi_),
-                      Gdiplus::Color(255, 22, 26, 33));
+                      ui::colors::MediaBg());
     if (!resultThumb_.empty() && resultThumbWidth_ > 0 && resultThumbHeight_ > 0) {
         const INT stride = static_cast<INT>(resultThumbWidth_) * 4;
         Gdiplus::Bitmap bitmap(static_cast<INT>(resultThumbWidth_),
@@ -1832,6 +1881,42 @@ void MainWindow::DrawResultPage(Gdiplus::Graphics& graphics) {
                    i18n::Text(i18n::Str::RecordAgain), ui::ButtonStyle::Secondary,
                    hover_ == Hit::ResultAgain, pressed_ == Hit::ResultAgain, true,
                    ui::Icon::Refresh);
+
+    // The post-recording subtitle job runs after the file is saved. Show real
+    // progress plus an explicit "keep the app open" reminder: quitting the
+    // process cancels the job, so the user must know before reaching for the
+    // close button.
+    if (!resultHadError_ && !resultTargetLost_ &&
+        (postTranscriptUi_ == PostTranscriptUi::Queued ||
+         postTranscriptUi_ == PostTranscriptUi::Running)) {
+        const Gdiplus::RectF track = layout_.resultProgress;
+        const float radius = ui::ScaleF(3.0f, dpi_);
+        ui::FillRoundRect(graphics, track, radius, ui::colors::Border());
+        const double fraction = std::clamp(postTranscriptProgress_, 0.0, 1.0);
+        if (fraction > 0.0) {
+            ui::FillRoundRect(
+                graphics,
+                Gdiplus::RectF(track.X, track.Y,
+                               std::max(ui::ScaleF(12.0f, dpi_),
+                                        track.Width * static_cast<float>(fraction)),
+                               track.Height),
+                radius, ui::colors::Primary());
+        } else {
+            // Decoding the audio has no percentage yet: sweep a segment so the
+            // bar reads as "working", not "stuck at zero".
+            const float segment = std::min(track.Width * 0.30f, ui::ScaleF(160.0f, dpi_));
+            const float travel = std::max(0.0f, track.Width - segment);
+            const float x = track.X + travel * (spinnerAngle_ / 360.0f);
+            ui::FillRoundRect(graphics,
+                              Gdiplus::RectF(x, track.Y, segment, track.Height),
+                              radius, ui::colors::Primary());
+        }
+        ui::DrawText(graphics, fonts_,
+                     i18n::Text(i18n::Str::ResultSubtitlesKeepOpen),
+                     layout_.resultProgressHint, ui::FontRole::Small,
+                     ui::colors::WarningText(), ui::Align::Near, ui::VAlign::Center,
+                     true);
+    }
 }
 
 void MainWindow::DrawErrorPage(Gdiplus::Graphics& graphics) {
@@ -2098,6 +2183,14 @@ void MainWindow::UpdateLayout() {
                            layout.resultPrimary.X -
                                (layout.resultThumb.GetRight() + S(24)) - S(16),
                            thumbH);
+        // Post-transcript progress strip: below the thumbnail when the card is
+        // tall enough, otherwise pinned above the card's bottom edge.
+        float progressY = std::max(thumbY + thumbH + S(10), areaY + areaH - S(58));
+        progressY = std::min(progressY, areaY + areaH - S(34));
+        layout.resultProgress =
+            Gdiplus::RectF(areaX + S(22), progressY, areaW - S(44), S(6));
+        layout.resultProgressHint =
+            Gdiplus::RectF(areaX + S(22), progressY + S(12), areaW - S(44), S(20));
         layout.footer = Gdiplus::RectF(0, height - S(68), width, S(68));
     } else {
         const float areaX = pad;
@@ -2402,6 +2495,8 @@ void MainWindow::LoadSettings() {
     SettingsStore store;
     Settings settings = store.Load(nullptr);
     uiLanguage_ = settings.uiLanguage;
+    // Resolve the palette before the first paint.
+    ui::theme::Apply(ui::theme::ModeFromString(settings.uiTheme));
     previewRatio_ = std::clamp(static_cast<float>(settings.previewPaneRatio), 0.20f, 0.80f);
     i18n::SetLanguage(i18n::LanguageFromSetting(uiLanguage_));
     outputDirectory_ = settings.outputDirectory;
@@ -2446,6 +2541,9 @@ void MainWindow::ApplySettingsFromStore() {
     const i18n::Language newLanguage =
         i18n::LanguageFromSetting(settings.uiLanguage);
     const bool languageChanged = newLanguage != i18n::CurrentLanguage();
+    const bool wasDark = ui::theme::IsDark();
+    ui::theme::Apply(ui::theme::ModeFromString(settings.uiTheme));
+    const bool themeChanged = wasDark != ui::theme::IsDark();
     uiLanguage_ = settings.uiLanguage;
     if (!draggingSplitter_) {
         previewRatio_ =
@@ -2509,6 +2607,7 @@ void MainWindow::ApplySettingsFromStore() {
     UpdateWindowTitle();
     UpdateLayout();
     InvalidateAll();
+    if (themeChanged) RepaintAllWindows();
     tray_.Update(lastSnapshot_);
 }
 
@@ -2550,6 +2649,7 @@ void MainWindow::PersistSettings() {
     settings.lastUpdateCheckUnix = lastUpdateCheckUnix_;
     settings.lastNotifiedUpdateVersion = lastNotifiedUpdateVersion_;
     settings.uiLanguage = uiLanguage_;
+    settings.uiTheme = ui::theme::ModeToString(ui::theme::Mode());
     settings.previewPaneRatio = previewRatio_;
     if (!store.Save(settings)) {
         log::Warning("UI", "SETTINGS_SAVE_FAILED", L"", L"Saving settings.json failed.");
@@ -2688,6 +2788,33 @@ void MainWindow::ShowSettingsPage(int page) {
     settings_->Show(static_cast<SettingsWindow::Page>(page));
 }
 
+void MainWindow::MaybeWarnMissingModel() {
+    if (modelWarningShown_) return;
+    // Screenshot/QA launches must not block on a modal dialog.
+    if (Application::Instance().StartupDialogsSuppressed()) return;
+
+    SettingsStore store;
+    const Settings settings = store.Load(nullptr);
+    // Post-recording subtitles are on by default, so only an explicit "off"
+    // reaches this point as false: that is the user's choice, never nag.
+    if (!settings.generateTranscriptAfterRecording) return;
+    if (PostTranscriptModelReady(settings.speechModelDirectory)) return;
+
+    modelWarningShown_ = true;
+    log::Warning("UI", "STARTUP_MODEL_MISSING", L"",
+                 L"Post-recording subtitles are enabled but the model pack is "
+                 L"missing; the user was asked to download it.",
+                 {{"directory", WideToUtf8(settings.speechModelDirectory)}});
+    const int choice = ui::dialog::Show(
+        hwnd_, i18n::Text(i18n::Str::StartupModelMissingBody),
+        i18n::Text(i18n::Str::StartupModelMissingTitle),
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON1);
+    if (choice == IDYES) {
+        ShowSettingsPage(static_cast<int>(SettingsWindow::Page::Captions));
+        if (settings_ != nullptr) settings_->StartModelDownload();
+    }
+}
+
 void MainWindow::ShowCompressWindow() {
     if (!compressor_) {
         compressor_ = std::make_unique<CompressWindow>(
@@ -2701,7 +2828,15 @@ void MainWindow::ShowCompressWindow() {
                 compressHardware_ = enabled;
                 PersistSettings();
             },
-            compressHardware_);
+            compressHardware_,
+            [this](const std::filesystem::path& target) {
+                PostTranscriptRequest request;
+                request.recording = target;
+                request.speechModelDirectory = speechModelDirectory_;
+                request.chinese = i18n::CurrentLanguage() == i18n::Language::ZhCn;
+                request.numThreads = PostTranscriptService::DefaultThreadCount();
+                return request;
+            });
     }
     compressor_->Show();
 }
@@ -2740,7 +2875,7 @@ void MainWindow::ShowUpdateDialog() {
     const AppState state = coordinator_.GetStatus().state;
     if (state == AppState::Preparing || state == AppState::Recording ||
         state == AppState::Paused || state == AppState::Stopping) {
-        MessageBoxW(hwnd_, i18n::Text(i18n::Str::UpdateWhileRecording),
+        ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::UpdateWhileRecording),
                     i18n::Text(i18n::Str::UpdateDownloadTitle),
                     MB_OK | MB_ICONINFORMATION);
         return;
@@ -2752,7 +2887,7 @@ void MainWindow::ShowUpdateDialog() {
 
     const std::wstring body = i18n::Format(
         i18n::Str::UpdateAvailableBody, {VSR_APP_VERSION_W, updateVersion_});
-    const int choice = MessageBoxW(hwnd_, body.c_str(),
+    const int choice = ui::dialog::Show(hwnd_, body.c_str(),
                                    i18n::Text(i18n::Str::UpdateAvailableTitle),
                                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
     if (choice != IDYES) {
@@ -2770,7 +2905,7 @@ void MainWindow::OpenUpdateWindow() {
     const AppState state = coordinator_.GetStatus().state;
     if (state == AppState::Preparing || state == AppState::Recording ||
         state == AppState::Paused || state == AppState::Stopping) {
-        MessageBoxW(hwnd_, i18n::Text(i18n::Str::UpdateWhileRecording),
+        ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::UpdateWhileRecording),
                     i18n::Text(i18n::Str::UpdateDownloadTitle),
                     MB_OK | MB_ICONINFORMATION);
         return;
@@ -2784,7 +2919,7 @@ void MainWindow::OpenUpdateWindow() {
     const std::filesystem::path installDir =
         std::filesystem::path(exePath).parent_path();
     if (!update::IsDirectoryWritable(installDir)) {
-        MessageBoxW(hwnd_, i18n::Text(i18n::Str::UpdateNotWritableBody),
+        ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::UpdateNotWritableBody),
                     i18n::Text(i18n::Str::UpdateFailedTitle),
                     MB_OK | MB_ICONWARNING);
         if (!updateRelease_.htmlUrl.empty()) {
@@ -2805,11 +2940,14 @@ void MainWindow::ApplyUpdateAndExit(const std::filesystem::path& zipPath) {
     const AppState state = coordinator_.GetStatus().state;
     if (state == AppState::Preparing || state == AppState::Recording ||
         state == AppState::Paused || state == AppState::Stopping) {
-        MessageBoxW(hwnd_, i18n::Text(i18n::Str::UpdateWhileRecording),
+        ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::UpdateWhileRecording),
                     i18n::Text(i18n::Str::UpdateDownloadTitle),
                     MB_OK | MB_ICONINFORMATION);
         return;
     }
+    // Restarting for the update ends this process, which aborts a running
+    // subtitle job; ask before losing it.
+    if (!ConfirmCloseWhilePostTranscriptRuns()) return;
     wchar_t exePath[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exePath, MAX_PATH);
     const std::filesystem::path exe = exePath;
@@ -2818,13 +2956,13 @@ void MainWindow::ApplyUpdateAndExit(const std::filesystem::path& zipPath) {
     auto script = update::WriteApplyScript(zipPath, installDir, exe,
                                            GetCurrentProcessId());
     if (!script) {
-        MessageBoxW(hwnd_, script.GetError().userMessage.c_str(),
+        ui::dialog::Show(hwnd_, script.GetError().userMessage.c_str(),
                     i18n::Text(i18n::Str::UpdateFailedTitle), MB_OK | MB_ICONERROR);
         return;
     }
     auto launched = update::LaunchApplyScript(script.Value());
     if (!launched) {
-        MessageBoxW(hwnd_, launched.GetError().userMessage.c_str(),
+        ui::dialog::Show(hwnd_, launched.GetError().userMessage.c_str(),
                     i18n::Text(i18n::Str::UpdateFailedTitle), MB_OK | MB_ICONERROR);
         return;
     }
@@ -2868,7 +3006,7 @@ void MainWindow::ShowMoreMenu() {
             break;
         case kCmdMoreExit:
             if (coordinator_.GetStatus().state == AppState::Stopping) {
-                MessageBoxW(hwnd_, i18n::Text(i18n::Str::SavingCloseBlocked),
+                ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::SavingCloseBlocked),
                             i18n::Text(i18n::Str::AppName), MB_OK | MB_ICONINFORMATION);
                 break;
             }
@@ -2878,7 +3016,7 @@ void MainWindow::ShowMoreMenu() {
                                     snap.state == AppState::Paused ||
                                     snap.state == AppState::Preparing;
                 if (active) {
-                    const int choice = MessageBoxW(
+                    const int choice = ui::dialog::Show(
                         hwnd_, i18n::Text(i18n::Str::ConfirmExitRecordingBody),
                         i18n::Text(i18n::Str::ConfirmExitRecordingTitle),
                         MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
@@ -2978,19 +3116,22 @@ void MainWindow::ShowTrayMenu() {
             break;
         case kCmdTrayExit: {
             if (snap.state == AppState::Stopping) {
-                MessageBoxW(hwnd_, i18n::Text(i18n::Str::SavingCloseBlocked),
+                ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::SavingCloseBlocked),
                             i18n::Text(i18n::Str::AppName), MB_OK | MB_ICONINFORMATION);
                 break;
             }
-            if (snap.state == AppState::Recording || snap.state == AppState::Paused ||
-                snap.state == AppState::Preparing) {
-                const int choice = MessageBoxW(
+            const bool recordingActive =
+                snap.state == AppState::Recording || snap.state == AppState::Paused ||
+                snap.state == AppState::Preparing;
+            if (recordingActive) {
+                const int choice = ui::dialog::Show(
                     hwnd_, i18n::Text(i18n::Str::ConfirmExitRecordingBody),
                     i18n::Text(i18n::Str::ConfirmExitRecordingTitle),
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
                 if (choice != IDYES) break;
-                (void)coordinator_.Stop(StopReason::User);
             }
+            if (!ConfirmCloseWhilePostTranscriptRuns()) break;
+            if (recordingActive) (void)coordinator_.Stop(StopReason::User);
             DestroyWindow(hwnd_);
             break;
         }
@@ -3000,7 +3141,7 @@ void MainWindow::ShowTrayMenu() {
 }
 
 void MainWindow::ShowAudioHelp() {
-    MessageBoxW(hwnd_, i18n::Text(i18n::Str::DeviceHintBody),
+    ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::DeviceHintBody),
                 i18n::Text(i18n::Str::DeviceHintTitle), MB_OK | MB_ICONINFORMATION);
 }
 
@@ -3011,7 +3152,7 @@ void MainWindow::ShowTargetPicker() {
     }
     RefreshWindowList();
     if (windows_.empty()) {
-        MessageBoxW(hwnd_, i18n::Text(i18n::Str::NoWindows),
+        ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::NoWindows),
                     i18n::Text(i18n::Str::NoTargetPrompt), MB_OK | MB_ICONINFORMATION);
         return;
     }
@@ -3090,19 +3231,19 @@ void MainWindow::ClearTarget() {
 
 void MainWindow::OnStartClicked() {
     if (target_ == nullptr) {
-        MessageBoxW(hwnd_, i18n::Text(i18n::Str::NoTargetPromptBody),
+        ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::NoTargetPromptBody),
                     i18n::Text(i18n::Str::NoTargetPrompt), MB_OK | MB_ICONINFORMATION);
         return;
     }
     if (!window::WindowEnumerator::IsTargetAlive(target_, targetPid_)) {
         ClearTarget();
-        MessageBoxW(hwnd_, i18n::Text(i18n::Str::TargetUnavailable),
+        ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::TargetUnavailable),
                     i18n::Text(i18n::Str::NoTargetPrompt), MB_OK | MB_ICONWARNING);
         return;
     }
     std::error_code ec;
     if (!std::filesystem::is_directory(outputDirectory_, ec)) {
-        MessageBoxW(hwnd_, i18n::Text(i18n::Str::PathInvalidBody),
+        ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::PathInvalidBody),
                     i18n::Text(i18n::Str::PathInvalidTitle), MB_OK | MB_ICONWARNING);
         return;
     }
@@ -3117,7 +3258,19 @@ void MainWindow::OnStartClicked() {
     request.generateTranscript = generateTranscript_;
     // Both options on means the live session writes the transcript; the post
     // job must not run twice for the same recording.
-    activePostTranscript_ = generateTranscriptAfterRecording_ && !generateTranscript_;
+    const bool wantPostTranscript =
+        generateTranscriptAfterRecording_ && !generateTranscript_;
+    // The setting is on by default, so a machine without the model pack must
+    // not end every recording with a failed subtitle job.
+    postTranscriptNoModel_ =
+        wantPostTranscript && !PostTranscriptModelReady(speechModelDirectory_);
+    activePostTranscript_ = wantPostTranscript && !postTranscriptNoModel_;
+    if (postTranscriptNoModel_) {
+        log::Warning("UI", "POST_TRANSCRIPT_MODEL_MISSING", L"",
+                     L"Post-recording subtitles are enabled but the model pack is "
+                     L"not installed; this recording will not get subtitles.",
+                     {{"directory", WideToUtf8(speechModelDirectory_)}});
+    }
     request.generateTranscriptAfterRecording = activePostTranscript_;
     request.speechModelDirectory = speechModelDirectory_;
     request.captionFeed = captionFeed_;
@@ -3135,6 +3288,7 @@ void MainWindow::OnStartClicked() {
     lastActiveElapsedMs_ = 0;
     postTranscriptUi_ = PostTranscriptUi::None;
     postTranscriptUiText_.clear();
+    postTranscriptProgress_ = 0.0;
     if (captionFeed_) captionFeed_->Clear();
     auto result = coordinator_.Start(request);
     if (!result) {
@@ -3378,12 +3532,12 @@ void MainWindow::OnDiagnosticsClicked() {
         const std::wstring path = package.Value().wstring();
         const std::wstring body =
             i18n::Format(i18n::Str::DiagnosticsCreatedBody, {path});
-        MessageBoxW(hwnd_, body.c_str(), i18n::Text(i18n::Str::DiagnosticsCreated),
+        ui::dialog::Show(hwnd_, body.c_str(), i18n::Text(i18n::Str::DiagnosticsCreated),
                     MB_OK | MB_ICONINFORMATION);
     } else {
         const std::wstring logs = LogDir().wstring();
         const std::wstring body = i18n::Format(i18n::Str::DiagnosticsFailedBody, {logs});
-        MessageBoxW(hwnd_, body.c_str(), i18n::Text(i18n::Str::DiagnosticsFailed),
+        ui::dialog::Show(hwnd_, body.c_str(), i18n::Text(i18n::Str::DiagnosticsFailed),
                     MB_OK | MB_ICONWARNING);
     }
     PersistSettings();
@@ -3524,6 +3678,7 @@ void MainWindow::OnResultRecordAgain() {
     activePostTranscript_ = false;
     postTranscriptUi_ = PostTranscriptUi::None;
     postTranscriptUiText_.clear();
+    postTranscriptProgress_ = 0.0;
     thumbnailPending_ = false;
     thumbnailFailed_ = false;
     if (preview_ != nullptr) {
@@ -3556,7 +3711,7 @@ void MainWindow::OnErrorRetry() {
 }
 
 void MainWindow::OnErrorHelp() {
-    MessageBoxW(hwnd_, i18n::Text(i18n::Str::HelpBody),
+    ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::HelpBody),
                 i18n::Text(i18n::Str::HelpTitle), MB_OK | MB_ICONINFORMATION);
 }
 
@@ -3636,6 +3791,7 @@ void MainWindow::FinishRecording(const StatusSnapshot& snap) {
         if (postTranscript_->Enqueue(postRequest)) {
             postTranscriptUi_ = PostTranscriptUi::Queued;
             postTranscriptUiText_ = i18n::Text(i18n::Str::ResultSubtitlesQueued);
+            postTranscriptProgress_ = 0.0;
             log::Info("UI", "POST_TRANSCRIPT_QUEUED", L"",
                       L"Queued post-recording subtitle generation.",
                       {{"recording", WideToUtf8(snap.finalPath)}});
@@ -3648,6 +3804,13 @@ void MainWindow::FinishRecording(const StatusSnapshot& snap) {
         preview_->CopyLastFrame(resultThumb_, resultThumbWidth_, resultThumbHeight_);
     }
     EnterResultPage(snap);
+    if (postTranscriptNoModel_ && !resultHadError_) {
+        // The setting asked for subtitles but the model pack is missing; say so
+        // on the card instead of leaving the user wondering where the .srt is.
+        postTranscriptUi_ = PostTranscriptUi::Failed;
+        postTranscriptUiText_ = i18n::Text(i18n::Str::ResultSubtitlesNoModel);
+        InvalidateAll();
+    }
 }
 
 void MainWindow::EnterCompact(int logicalHeight) {
@@ -3866,6 +4029,18 @@ void MainWindow::ShowToast(const std::wstring& title, const std::wstring& line1,
 
 void MainWindow::InvalidateAll() {
     if (hwnd_ != nullptr) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::RepaintAllWindows() {
+    const bool dark = ui::theme::IsDark();
+    EnumThreadWindows(
+        GetCurrentThreadId(),
+        [](HWND window, LPARAM param) -> BOOL {
+            ui::ApplyDarkTitleBar(window, param != 0);
+            InvalidateRect(window, nullptr, FALSE);
+            return TRUE;
+        },
+        dark ? 1 : 0);
 }
 
 } // namespace vsr::app

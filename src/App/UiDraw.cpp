@@ -1,20 +1,193 @@
 #include "UiDraw.h"
 
+#include <dwmapi.h>
+#include <windowsx.h>
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cwctype>
+#include <string>
 #include <vector>
 
 #pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "dwmapi.lib")
 
 namespace vsr::app::ui {
+
+namespace {
+
+inline Gdiplus::Color Rgb(BYTE r, BYTE g, BYTE b) {
+    return Gdiplus::Color(255, r, g, b);
+}
+
+// Light palette: the shipped look (Fluent-ish neutrals, #0064EA accent).
+const Palette kLightPalette = {
+    /*window*/ Rgb(247, 248, 251),
+    /*surface*/ Rgb(255, 255, 255),
+    /*surfaceMuted*/ Rgb(243, 245, 249),
+    /*titleBar*/ Rgb(251, 252, 254),
+    /*border*/ Rgb(228, 232, 239),
+    /*borderStrong*/ Rgb(214, 220, 230),
+    /*divider*/ Rgb(236, 239, 244),
+    /*text*/ Rgb(31, 35, 41),
+    /*textSecondary*/ Rgb(107, 114, 128),
+    /*textTertiary*/ Rgb(154, 161, 172),
+    /*primary*/ Rgb(0, 100, 234),
+    /*primaryHover*/ Rgb(0, 88, 214),
+    /*primaryPressed*/ Rgb(0, 78, 191),
+    /*primaryDisabled*/ Rgb(180, 203, 240),
+    /*onPrimaryDisabled*/ Rgb(245, 249, 255),
+    /*primarySoft*/ Rgb(238, 245, 255),
+    /*primarySoftBorder*/ Rgb(214, 230, 255),
+    /*infoSoft*/ Rgb(238, 245, 255),
+    /*infoBorder*/ Rgb(213, 229, 255),
+    /*infoText*/ Rgb(33, 95, 204),
+    /*success*/ Rgb(47, 201, 103),
+    /*successSoft*/ Rgb(234, 250, 241),
+    /*danger*/ Rgb(229, 52, 44),
+    /*dangerHover*/ Rgb(204, 40, 34),
+    /*dangerPressed*/ Rgb(176, 32, 27),
+    /*dangerDisabled*/ Rgb(238, 190, 187),
+    /*dangerSoft*/ Rgb(253, 240, 240),
+    /*dangerBorder*/ Rgb(248, 215, 215),
+    /*dangerText*/ Rgb(180, 35, 24),
+    /*warning*/ Rgb(233, 162, 27),
+    /*warningSoft*/ Rgb(255, 248, 232),
+    /*warningText*/ Rgb(146, 94, 8),
+    /*toggleOff*/ Rgb(213, 218, 227),
+    /*toggleOnDisabled*/ Rgb(170, 194, 232),
+    /*checkDisabledFill*/ Rgb(170, 194, 232),
+    /*checkDisabledGlyph*/ Rgb(248, 249, 251),
+    /*controlBg*/ Rgb(250, 251, 253),
+    /*controlHover*/ Rgb(244, 246, 250),
+    /*hoverTint*/ Rgb(242, 246, 252),
+    /*pressedTint*/ Rgb(232, 239, 250),
+    /*overlay*/ Gdiplus::Color(200, 20, 24, 31),
+    /*mediaBg*/ Rgb(22, 26, 33),
+    /*levelOn*/ Rgb(47, 201, 103),
+    /*levelOff*/ Rgb(226, 232, 238),
+};
+
+// Dark palette: same structure, inverted neutrals and a lifted accent so text
+// on primary and primary on surface both keep contrast.
+const Palette kDarkPalette = {
+    /*window*/ Rgb(24, 27, 32),
+    /*surface*/ Rgb(33, 37, 44),
+    /*surfaceMuted*/ Rgb(40, 45, 53),
+    /*titleBar*/ Rgb(28, 31, 38),
+    /*border*/ Rgb(52, 58, 68),
+    /*borderStrong*/ Rgb(68, 75, 87),
+    /*divider*/ Rgb(45, 50, 59),
+    /*text*/ Rgb(233, 236, 241),
+    /*textSecondary*/ Rgb(158, 166, 178),
+    /*textTertiary*/ Rgb(120, 128, 140),
+    /*primary*/ Rgb(77, 150, 255),
+    /*primaryHover*/ Rgb(105, 170, 255),
+    /*primaryPressed*/ Rgb(60, 126, 230),
+    /*primaryDisabled*/ Rgb(54, 62, 76),
+    /*onPrimaryDisabled*/ Rgb(150, 158, 172),
+    /*primarySoft*/ Rgb(30, 45, 70),
+    /*primarySoftBorder*/ Rgb(46, 68, 102),
+    /*infoSoft*/ Rgb(30, 45, 70),
+    /*infoBorder*/ Rgb(46, 68, 102),
+    /*infoText*/ Rgb(138, 184, 255),
+    /*success*/ Rgb(62, 214, 122),
+    /*successSoft*/ Rgb(26, 52, 40),
+    /*danger*/ Rgb(255, 112, 102),
+    /*dangerHover*/ Rgb(255, 142, 132),
+    /*dangerPressed*/ Rgb(214, 78, 70),
+    /*dangerDisabled*/ Rgb(92, 52, 50),
+    /*dangerSoft*/ Rgb(58, 32, 32),
+    /*dangerBorder*/ Rgb(88, 46, 46),
+    /*dangerText*/ Rgb(255, 146, 136),
+    /*warning*/ Rgb(242, 180, 62),
+    /*warningSoft*/ Rgb(58, 46, 22),
+    /*warningText*/ Rgb(244, 192, 104),
+    /*toggleOff*/ Rgb(72, 79, 92),
+    /*toggleOnDisabled*/ Rgb(50, 60, 78),
+    /*checkDisabledFill*/ Rgb(52, 60, 74),
+    /*checkDisabledGlyph*/ Rgb(130, 138, 150),
+    /*controlBg*/ Rgb(38, 43, 51),
+    /*controlHover*/ Rgb(47, 53, 62),
+    /*hoverTint*/ Rgb(40, 46, 56),
+    /*pressedTint*/ Rgb(48, 56, 70),
+    /*overlay*/ Gdiplus::Color(170, 0, 0, 0),
+    /*mediaBg*/ Rgb(12, 14, 18),
+    /*levelOn*/ Rgb(62, 214, 122),
+    /*levelOff*/ Rgb(62, 69, 80),
+};
+
+std::atomic<ThemeMode> g_mode{ThemeMode::System};
+std::atomic<bool> g_dark{false};
+
+} // namespace
+
+namespace theme {
+
+bool SystemPrefersDark() {
+    DWORD light = 1;
+    DWORD size = sizeof(light);
+    const LONG status = RegGetValueW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
+    if (status != ERROR_SUCCESS) return false;
+    return light == 0;
+}
+
+void Apply(ThemeMode mode) {
+    g_mode.store(mode, std::memory_order_relaxed);
+    const bool dark = mode == ThemeMode::Dark ||
+                      (mode == ThemeMode::System && SystemPrefersDark());
+    g_dark.store(dark, std::memory_order_relaxed);
+}
+
+bool RefreshFromSystem() {
+    if (g_mode.load(std::memory_order_relaxed) != ThemeMode::System) return false;
+    const bool wasDark = g_dark.load(std::memory_order_relaxed);
+    const bool dark = SystemPrefersDark();
+    if (dark == wasDark) return false;
+    g_dark.store(dark, std::memory_order_relaxed);
+    return true;
+}
+
+ThemeMode Mode() { return g_mode.load(std::memory_order_relaxed); }
+
+bool IsDark() { return g_dark.load(std::memory_order_relaxed); }
+
+ThemeMode ModeFromString(const std::string& value) {
+    if (value == "dark") return ThemeMode::Dark;
+    if (value == "light") return ThemeMode::Light;
+    return ThemeMode::System;
+}
+
+const char* ModeToString(ThemeMode mode) {
+    switch (mode) {
+        case ThemeMode::Dark: return "dark";
+        case ThemeMode::Light: return "light";
+        case ThemeMode::System: break;
+    }
+    return "system";
+}
+
+} // namespace theme
+
+const Palette& CurrentPalette() {
+    return g_dark.load(std::memory_order_relaxed) ? kDarkPalette : kLightPalette;
+}
 
 int Scale(int logical, UINT dpi) {
     return MulDiv(logical, static_cast<int>(dpi), 96);
 }
-
 float ScaleF(float logical, UINT dpi) {
     return logical * static_cast<float>(dpi) / 96.0f;
+}
+
+void ApplyDarkTitleBar(HWND hwnd, bool dark) {
+    if (hwnd == nullptr) return;
+    BOOL value = dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &value, sizeof(value));
 }
 
 bool HasCjk(const std::wstring& text) {
@@ -588,16 +761,16 @@ void DrawButton(Gdiplus::Graphics& graphics, const Fonts& fonts, const Gdiplus::
 
     switch (style) {
         case ButtonStyle::Primary:
-            fill = !enabled ? Gdiplus::Color(255, 180, 203, 240)
+            fill = !enabled ? colors::PrimaryDisabled()
                             : (pressed ? colors::PrimaryPressed()
                                        : (hover ? colors::PrimaryHover() : colors::Primary()));
-            text = enabled ? colors::White() : Gdiplus::Color(255, 245, 249, 255);
+            text = enabled ? colors::White() : colors::OnPrimaryDisabled();
             break;
         case ButtonStyle::Danger:
-            fill = !enabled ? Gdiplus::Color(255, 238, 190, 187)
-                            : (pressed ? Gdiplus::Color(255, 176, 32, 27)
+            fill = !enabled ? colors::DangerDisabled()
+                            : (pressed ? colors::DangerPressed()
                                        : (hover ? colors::DangerHover() : colors::Danger()));
-            text = enabled ? colors::White() : Gdiplus::Color(255, 255, 245, 244);
+            text = enabled ? colors::White() : colors::OnPrimaryDisabled();
             break;
         case ButtonStyle::Secondary:
             fill = !enabled ? colors::SurfaceMuted()
@@ -642,7 +815,7 @@ void DrawToggleSwitch(Gdiplus::Graphics& graphics, const Gdiplus::RectF& rect, b
     Gdiplus::Color track = on ? colors::Primary() : colors::ToggleOff();
     if (on && hover && enabled) track = colors::PrimaryHover();
     if (!enabled) {
-        track = on ? Gdiplus::Color(255, 170, 194, 232) : Gdiplus::Color(255, 232, 235, 240);
+        track = on ? colors::ToggleOnDisabled() : colors::ToggleOff();
     }
     FillRoundRect(graphics, rect, radius, track);
     const float knob = rect.Height - ScaleF(4.0f, dpi);
@@ -650,7 +823,7 @@ void DrawToggleSwitch(Gdiplus::Graphics& graphics, const Gdiplus::RectF& rect, b
                            : rect.X + ScaleF(2.0f, dpi);
     const float knobY = rect.Y + (rect.Height - knob) / 2.0f;
     DrawCircle(graphics, Gdiplus::RectF(knobX, knobY, knob, knob),
-               enabled ? colors::White() : Gdiplus::Color(255, 248, 249, 251),
+               enabled ? colors::White() : colors::CheckDisabledGlyph(),
                Gdiplus::Color(0, 0, 0, 0), 0.0f);
 }
 
@@ -658,10 +831,12 @@ void DrawCheckBox(Gdiplus::Graphics& graphics, const Gdiplus::RectF& box, bool c
                   bool enabled, bool hover, UINT dpi) {
     const float radius = ScaleF(4.0f, dpi);
     if (checked) {
-        Gdiplus::Color fill = enabled ? colors::Primary() : Gdiplus::Color(255, 170, 194, 232);
+        Gdiplus::Color fill = enabled ? colors::Primary() : colors::CheckDisabledFill();
         if (enabled && hover) fill = colors::PrimaryHover();
         FillRoundRect(graphics, box, radius, fill);
-        DrawIcon(graphics, Icon::Check, box, colors::White(), ScaleF(1.7f, dpi));
+        DrawIcon(graphics, Icon::Check, box,
+                 enabled ? colors::White() : colors::CheckDisabledGlyph(),
+                 ScaleF(1.7f, dpi));
     } else {
         Gdiplus::Color fill = enabled ? colors::Surface() : colors::SurfaceMuted();
         Gdiplus::Color border =

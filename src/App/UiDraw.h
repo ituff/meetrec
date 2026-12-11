@@ -16,48 +16,141 @@
 
 namespace vsr::app::ui {
 
+// --- Theme ---------------------------------------------------------------
+//
+// Every window is hand-drawn, so the theme is a single palette swap: the
+// color accessors below read the active palette instead of hardcoded values,
+// which keeps ~300 call sites theme-agnostic. "System" follows the Windows
+// app light/dark preference and re-resolves on WM_SETTINGCHANGE.
+enum class ThemeMode { System, Light, Dark };
+
+struct Palette {
+    Gdiplus::Color window;
+    Gdiplus::Color surface;
+    Gdiplus::Color surfaceMuted;
+    Gdiplus::Color titleBar;
+    Gdiplus::Color border;
+    Gdiplus::Color borderStrong;
+    Gdiplus::Color divider;
+    Gdiplus::Color text;
+    Gdiplus::Color textSecondary;
+    Gdiplus::Color textTertiary;
+    Gdiplus::Color primary;
+    Gdiplus::Color primaryHover;
+    Gdiplus::Color primaryPressed;
+    Gdiplus::Color primaryDisabled;
+    Gdiplus::Color onPrimaryDisabled;
+    Gdiplus::Color primarySoft;
+    Gdiplus::Color primarySoftBorder;
+    Gdiplus::Color infoSoft;
+    Gdiplus::Color infoBorder;
+    Gdiplus::Color infoText;
+    Gdiplus::Color success;
+    Gdiplus::Color successSoft;
+    Gdiplus::Color danger;
+    Gdiplus::Color dangerHover;
+    Gdiplus::Color dangerPressed;
+    Gdiplus::Color dangerDisabled;
+    Gdiplus::Color dangerSoft;
+    Gdiplus::Color dangerBorder;
+    Gdiplus::Color dangerText;
+    Gdiplus::Color warning;
+    Gdiplus::Color warningSoft;
+    Gdiplus::Color warningText;
+    Gdiplus::Color toggleOff;
+    Gdiplus::Color toggleOnDisabled;
+    Gdiplus::Color checkDisabledFill;
+    Gdiplus::Color checkDisabledGlyph;
+    Gdiplus::Color controlBg;
+    Gdiplus::Color controlHover;
+    Gdiplus::Color hoverTint;
+    Gdiplus::Color pressedTint;
+    Gdiplus::Color overlay;
+    // Backdrop behind video frames (preview placeholder, result thumbnail);
+    // darker than the window in both themes so it reads as an inset.
+    Gdiplus::Color mediaBg;
+    Gdiplus::Color levelOn;
+    Gdiplus::Color levelOff;
+};
+
+namespace theme {
+// Reads HKCU ...\Themes\Personalize\AppsUseLightTheme; defaults to light when
+// the value is missing (Windows 10 pre-1903, fresh profiles).
+bool SystemPrefersDark();
+// Stores the mode and resolves the active palette.
+void Apply(ThemeMode mode);
+// Re-resolves the palette when the mode is "system" (WM_SETTINGCHANGE).
+// Returns true when the effective dark state changed.
+bool RefreshFromSystem();
+ThemeMode Mode();
+bool IsDark();
+// Mode string used by settings.json: "system" / "light" / "dark".
+ThemeMode ModeFromString(const std::string& value);
+const char* ModeToString(ThemeMode mode);
+} // namespace theme
+
+// The palette the color accessors below read.
+const Palette& CurrentPalette();
+
 namespace colors {
-inline Gdiplus::Color Window() { return Gdiplus::Color(255, 247, 248, 251); }
-inline Gdiplus::Color Surface() { return Gdiplus::Color(255, 255, 255, 255); }
-inline Gdiplus::Color SurfaceMuted() { return Gdiplus::Color(255, 243, 245, 249); }
-inline Gdiplus::Color TitleBar() { return Gdiplus::Color(255, 251, 252, 254); }
-inline Gdiplus::Color Border() { return Gdiplus::Color(255, 228, 232, 239); }
-inline Gdiplus::Color BorderStrong() { return Gdiplus::Color(255, 214, 220, 230); }
-inline Gdiplus::Color Divider() { return Gdiplus::Color(255, 236, 239, 244); }
-inline Gdiplus::Color Text() { return Gdiplus::Color(255, 31, 35, 41); }
-inline Gdiplus::Color TextSecondary() { return Gdiplus::Color(255, 107, 114, 128); }
-inline Gdiplus::Color TextTertiary() { return Gdiplus::Color(255, 154, 161, 172); }
-inline Gdiplus::Color Primary() { return Gdiplus::Color(255, 0, 100, 234); }
-inline Gdiplus::Color PrimaryHover() { return Gdiplus::Color(255, 0, 88, 214); }
-inline Gdiplus::Color PrimaryPressed() { return Gdiplus::Color(255, 0, 78, 191); }
-inline Gdiplus::Color PrimarySoft() { return Gdiplus::Color(255, 238, 245, 255); }
-inline Gdiplus::Color PrimarySoftBorder() { return Gdiplus::Color(255, 214, 230, 255); }
-inline Gdiplus::Color InfoSoft() { return Gdiplus::Color(255, 238, 245, 255); }
-inline Gdiplus::Color InfoBorder() { return Gdiplus::Color(255, 213, 229, 255); }
-inline Gdiplus::Color InfoText() { return Gdiplus::Color(255, 33, 95, 204); }
-inline Gdiplus::Color Success() { return Gdiplus::Color(255, 47, 201, 103); }
-inline Gdiplus::Color SuccessSoft() { return Gdiplus::Color(255, 234, 250, 241); }
-inline Gdiplus::Color Danger() { return Gdiplus::Color(255, 229, 52, 44); }
-inline Gdiplus::Color DangerHover() { return Gdiplus::Color(255, 204, 40, 34); }
-inline Gdiplus::Color DangerSoft() { return Gdiplus::Color(255, 253, 240, 240); }
-inline Gdiplus::Color DangerBorder() { return Gdiplus::Color(255, 248, 215, 215); }
-inline Gdiplus::Color DangerText() { return Gdiplus::Color(255, 180, 35, 24); }
-inline Gdiplus::Color Warning() { return Gdiplus::Color(255, 233, 162, 27); }
-inline Gdiplus::Color WarningSoft() { return Gdiplus::Color(255, 255, 248, 232); }
-inline Gdiplus::Color ToggleOff() { return Gdiplus::Color(255, 213, 218, 227); }
-inline Gdiplus::Color ControlBg() { return Gdiplus::Color(255, 250, 251, 253); }
-inline Gdiplus::Color ControlHover() { return Gdiplus::Color(255, 244, 246, 250); }
-inline Gdiplus::Color HoverTint() { return Gdiplus::Color(255, 242, 246, 252); }
-inline Gdiplus::Color PressedTint() { return Gdiplus::Color(255, 232, 239, 250); }
+inline Gdiplus::Color Window() { return CurrentPalette().window; }
+inline Gdiplus::Color Surface() { return CurrentPalette().surface; }
+inline Gdiplus::Color SurfaceMuted() { return CurrentPalette().surfaceMuted; }
+inline Gdiplus::Color TitleBar() { return CurrentPalette().titleBar; }
+inline Gdiplus::Color Border() { return CurrentPalette().border; }
+inline Gdiplus::Color BorderStrong() { return CurrentPalette().borderStrong; }
+inline Gdiplus::Color Divider() { return CurrentPalette().divider; }
+inline Gdiplus::Color Text() { return CurrentPalette().text; }
+inline Gdiplus::Color TextSecondary() { return CurrentPalette().textSecondary; }
+inline Gdiplus::Color TextTertiary() { return CurrentPalette().textTertiary; }
+inline Gdiplus::Color Primary() { return CurrentPalette().primary; }
+inline Gdiplus::Color PrimaryHover() { return CurrentPalette().primaryHover; }
+inline Gdiplus::Color PrimaryPressed() { return CurrentPalette().primaryPressed; }
+inline Gdiplus::Color PrimaryDisabled() { return CurrentPalette().primaryDisabled; }
+inline Gdiplus::Color OnPrimaryDisabled() { return CurrentPalette().onPrimaryDisabled; }
+inline Gdiplus::Color PrimarySoft() { return CurrentPalette().primarySoft; }
+inline Gdiplus::Color PrimarySoftBorder() { return CurrentPalette().primarySoftBorder; }
+inline Gdiplus::Color InfoSoft() { return CurrentPalette().infoSoft; }
+inline Gdiplus::Color InfoBorder() { return CurrentPalette().infoBorder; }
+inline Gdiplus::Color InfoText() { return CurrentPalette().infoText; }
+inline Gdiplus::Color Success() { return CurrentPalette().success; }
+inline Gdiplus::Color SuccessSoft() { return CurrentPalette().successSoft; }
+inline Gdiplus::Color Danger() { return CurrentPalette().danger; }
+inline Gdiplus::Color DangerHover() { return CurrentPalette().dangerHover; }
+inline Gdiplus::Color DangerPressed() { return CurrentPalette().dangerPressed; }
+inline Gdiplus::Color DangerDisabled() { return CurrentPalette().dangerDisabled; }
+inline Gdiplus::Color DangerSoft() { return CurrentPalette().dangerSoft; }
+inline Gdiplus::Color DangerBorder() { return CurrentPalette().dangerBorder; }
+inline Gdiplus::Color DangerText() { return CurrentPalette().dangerText; }
+inline Gdiplus::Color Warning() { return CurrentPalette().warning; }
+inline Gdiplus::Color WarningSoft() { return CurrentPalette().warningSoft; }
+// Readable amber for warning text on the current surface (Warning() is too
+// bright to pass contrast checks as a foreground color).
+inline Gdiplus::Color WarningText() { return CurrentPalette().warningText; }
+inline Gdiplus::Color ToggleOff() { return CurrentPalette().toggleOff; }
+inline Gdiplus::Color ToggleOnDisabled() { return CurrentPalette().toggleOnDisabled; }
+inline Gdiplus::Color CheckDisabledFill() { return CurrentPalette().checkDisabledFill; }
+inline Gdiplus::Color CheckDisabledGlyph() { return CurrentPalette().checkDisabledGlyph; }
+inline Gdiplus::Color ControlBg() { return CurrentPalette().controlBg; }
+inline Gdiplus::Color ControlHover() { return CurrentPalette().controlHover; }
+inline Gdiplus::Color HoverTint() { return CurrentPalette().hoverTint; }
+inline Gdiplus::Color PressedTint() { return CurrentPalette().pressedTint; }
+// Foreground colors that must not follow the theme.
 inline Gdiplus::Color White() { return Gdiplus::Color(255, 255, 255, 255); }
 inline Gdiplus::Color Black() { return Gdiplus::Color(255, 0, 0, 0); }
-inline Gdiplus::Color Overlay() { return Gdiplus::Color(200, 20, 24, 31); }
-inline Gdiplus::Color LevelOn() { return Gdiplus::Color(255, 47, 201, 103); }
-inline Gdiplus::Color LevelOff() { return Gdiplus::Color(255, 226, 232, 238); }
+inline Gdiplus::Color Overlay() { return CurrentPalette().overlay; }
+inline Gdiplus::Color MediaBg() { return CurrentPalette().mediaBg; }
+inline Gdiplus::Color LevelOn() { return CurrentPalette().levelOn; }
+inline Gdiplus::Color LevelOff() { return CurrentPalette().levelOff; }
 } // namespace colors
 
 int Scale(int logical, UINT dpi);
 float ScaleF(float logical, UINT dpi);
+
+// Tells DWM the window is dark so the system-drawn 1px frame (and any native
+// popup it owns) matches the custom-drawn content. Safe on Windows 10, where
+// the attribute is ignored.
+void ApplyDarkTitleBar(HWND hwnd, bool dark);
 
 bool HasCjk(const std::wstring& text);
 

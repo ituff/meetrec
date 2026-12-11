@@ -133,7 +133,10 @@ VSR_TEST(Settings, SaveAndLoadRoundTripViaTempFile) {
 VSR_TEST(Settings, TranscriptDefaults) {
     Settings s;
     VSR_CHECK(!s.generateTranscript);
-    VSR_CHECK(!s.generateTranscriptAfterRecording);
+    // Post-recording subtitles are on by default: the job runs after the
+    // meeting, so it costs nothing while recording.
+    VSR_CHECK(s.generateTranscriptAfterRecording);
+    VSR_CHECK(ShouldRunPostRecordingTranscript(s));
     VSR_CHECK(s.speechModelDirectory.empty());
     VSR_CHECK_EQ(s.captionFont, std::string("yahei"));
     VSR_CHECK_EQ(s.captionFontSize, 22);

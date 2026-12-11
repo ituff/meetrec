@@ -97,6 +97,7 @@ bool UpdateWindow::CreateWindowIfNeeded() {
     SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     DWORD corner = DWMWCP_ROUND;
     DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    ui::ApplyDarkTitleBar(hwnd_, ui::theme::IsDark());
     UpdateLayout();
     SetTimer(hwnd_, pollTimer_, 200, nullptr);
     return true;

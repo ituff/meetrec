@@ -55,7 +55,8 @@ private:
     ui::Fonts fonts_;
     HFONT editFont_ = nullptr;
     HFONT listFont_ = nullptr;
-    HBRUSH whiteBrush_ = nullptr;
+    HBRUSH editBrush_ = nullptr;
+    COLORREF editBrushColor_ = CLR_INVALID;
     Hot hot_ = Hot::None;
     bool trackingMouse_ = false;
     RECT closeRect_ = {};

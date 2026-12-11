@@ -80,6 +80,9 @@ bool IsSupportedWindows() {
 }
 
 void ShowStartupError(const std::wstring& text) {
+    // Deliberately the system MessageBox: this path runs before GDI+ and the
+    // theme are initialised (unsupported Windows, single-instance conflict,
+    // GDI+ startup failure), so the hand-drawn ui::dialog::Show is unavailable.
     MessageBoxW(nullptr, text.c_str(), i18n::Text(i18n::Str::AppName),
                 MB_OK | MB_ICONERROR);
 }
@@ -1385,6 +1388,12 @@ int wmain(int argc, wchar_t* argv[]) {
                                                                     o.postTranscript);
         if (coInit == S_OK || coInit == S_FALSE) CoUninitialize();
         return code;
+    }
+
+    if (argc >= 2 && argv[1][0] == L'-') {
+        // Development/QA entry points: never block on startup dialogs, they
+        // would sit in front of the window a harness is trying to capture.
+        Application::Instance().SetSuppressStartupDialogs(true);
     }
 
     if (argc >= 2 && wcscmp(argv[1], L"--compress-window") == 0) {

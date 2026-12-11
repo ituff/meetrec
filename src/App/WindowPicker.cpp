@@ -70,7 +70,7 @@ WindowPicker::~WindowPicker() {
     }
     if (editFont_ != nullptr) DeleteObject(editFont_);
     // listFont_ aliases editFont_ (native controls share the UI font).
-    if (whiteBrush_ != nullptr) DeleteObject(whiteBrush_);
+    if (editBrush_ != nullptr) DeleteObject(editBrush_);
     if (memDc_ != nullptr) DeleteDC(memDc_);
     if (memBmp_ != nullptr) DeleteObject(memBmp_);
     fonts_.Destroy();
@@ -103,7 +103,6 @@ bool WindowPicker::Show() {
                                 ? L"Microsoft YaHei UI"
                                 : L"Segoe UI");
     listFont_ = editFont_;
-    whiteBrush_ = CreateSolidBrush(RGB(255, 255, 255));
 
     MONITORINFO info = {};
     info.cbSize = sizeof(info);
@@ -125,6 +124,7 @@ bool WindowPicker::Show() {
     SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     DWORD corner = DWMWCP_ROUND;
     DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    ui::ApplyDarkTitleBar(hwnd_, ui::theme::IsDark());
 
     edit_ = CreateWindowExW(0, L"EDIT", L"",
                             WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_LEFT, 0, 0, 0,
@@ -446,9 +446,15 @@ LRESULT WindowPicker::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CTLCOLOREDIT:
         case WM_CTLCOLORLISTBOX: {
             HDC dc = reinterpret_cast<HDC>(wp);
-            SetTextColor(dc, RGB(31, 35, 41));
-            SetBkColor(dc, RGB(255, 255, 255));
-            return reinterpret_cast<LRESULT>(whiteBrush_);
+            const COLORREF surface = ui::colors::Surface().ToCOLORREF();
+            if (editBrush_ == nullptr || editBrushColor_ != surface) {
+                if (editBrush_ != nullptr) DeleteObject(editBrush_);
+                editBrush_ = CreateSolidBrush(surface);
+                editBrushColor_ = surface;
+            }
+            SetTextColor(dc, ui::colors::Text().ToCOLORREF());
+            SetBkColor(dc, surface);
+            return reinterpret_cast<LRESULT>(editBrush_);
         }
         case WM_CLOSE:
             Finish(-1);

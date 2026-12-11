@@ -63,6 +63,7 @@ void ToastWindow::EnsureWindow() {
     SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     DWORD corner = DWMWCP_ROUND;
     DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    ui::ApplyDarkTitleBar(hwnd_, ui::theme::IsDark());
     fonts_.Create(dpi_, i18n::CurrentLanguage());
 }
 

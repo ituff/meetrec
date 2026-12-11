@@ -109,6 +109,13 @@ public:
     void SetOpenSettingsOnStart(int page) noexcept {
         openSettingsPage_ = page < 0 ? 0 : (page > 4 ? 4 : page);
     }
+    // Development/QA launches (screenshot harnesses and the --*-window entry
+    // points) must not block on startup dialogs such as the missing-model
+    // reminder.
+    void SetSuppressStartupDialogs(bool suppress) noexcept {
+        suppressStartupDialogs_ = suppress;
+    }
+    bool StartupDialogsSuppressed() const noexcept { return suppressStartupDialogs_; }
     std::wstring OutputDirectory() const { return outputDirectory_; }
     void SetOutputDirectory(const std::wstring& dir) { outputDirectory_ = dir; }
 
@@ -127,6 +134,7 @@ private:
     bool openCompressorOnStart_ = false;
     bool openUpdateWindowOnStart_ = false;
     int openSettingsPage_ = -1;
+    bool suppressStartupDialogs_ = false;
     std::vector<std::wstring> openCompressorFiles_;
     std::wstring outputDirectory_;
 };

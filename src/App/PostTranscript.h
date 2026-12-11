@@ -54,6 +54,11 @@ PostTranscriptResult TranscribeRecording(
     const std::atomic<bool>* suspend = nullptr,
     const std::function<void(double)>& progress = {});
 
+// True when the SenseVoice model pack can be found for `speechModelDirectory`
+// (empty = default search). The UI uses it to decide whether post-recording
+// subtitles can actually run before promising them on the result card.
+bool PostTranscriptModelReady(const std::wstring& speechModelDirectory);
+
 // One background worker + FIFO queue. The UI polls TakeCompleted() instead of
 // receiving callbacks, so a worker never touches a window handle. Jobs are
 // suspended between chunks while a new recording is active: the meeting always
@@ -72,6 +77,10 @@ public:
     bool Enqueue(const PostTranscriptRequest& request);
 
     void Suspend(bool suspended) noexcept;
+
+    // Drops a queued job for `recording`; cancels it when it is the active one.
+    // Used when a file leaves the compressor's list before it was transcribed.
+    void Remove(const std::filesystem::path& recording);
 
     // Cancels the active job and drops queued ones (application exit).
     void Cancel();

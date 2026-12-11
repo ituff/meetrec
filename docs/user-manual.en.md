@@ -1,6 +1,6 @@
 # MeetRec User Manual
 
-> Applies to: MeetRec 1.7.1 · Windows 10 2004+ x64 / Windows 11 x64
+> Applies to: MeetRec 1.8.0 · Windows 10 2004+ x64 / Windows 11 x64
 > A step-by-step, illustrated guide to everyday use; this manual will also be published to the
 > GitHub Wiki once the repository goes public.
 
@@ -194,16 +194,24 @@ The result card shows file name, duration, size and path, with three actions:
    transcript) are written next to the MP4, labelled "Them" (system audio) and "Me"
    (microphone).
 
-**Prefer no recognition during the meeting?** Enable
-**Settings → Captions → Generate subtitles after recording**. MeetRec then records without
-the speech worker and, once the MP4 is finalized, decodes its audio track and writes
-`<recording>.srt`/`.txt` in the background. The result card shows queued/running/done, and the
-job pauses while a new recording is active.
+**Prefer no recognition during the meeting?** That is what the default does:
+**Settings → Captions → Generate subtitles after recording** is **on by default**. MeetRec records
+without the speech worker and, once the MP4 is finalized, decodes its audio track and writes
+`<recording>.srt`/`.txt` in the background. The result card shows queued/running/done with a
+progress bar and asks you to keep MeetRec open; the job pauses while a new recording is active.
 
 - The saved audio is the mixed system + microphone track, so these cues have **no "Them"/"Me"
   labels**; use the live transcript when speaker labels matter.
 - With both options enabled, the live transcript keeps the job and no second pass runs.
-- Closing MeetRec cancels an unfinished job and discards its `.partial.srt` journal.
+- If the speech model is not installed, no subtitles are written and the result card says so
+  rather than reporting a failure.
+- **At startup**, if the option is on but the model pack is missing, MeetRec asks whether to
+  download it (about 155 MB). Choosing No keeps things as they are; you can download it or turn
+  the option off later in Settings → Captions.
+- The choice is remembered: an explicit "off" survives upgrades and is not re-enabled by the
+  new default.
+- Closing MeetRec while the job runs asks for confirmation first; confirming cancels the job and
+  discards its `.partial.srt` journal.
 
 ![Caption settings](images/ui-captions-settings.png)
 
@@ -256,7 +264,8 @@ Notes:
 ## 6. Compressing older recordings
 
 Besides recording new meetings, MeetRec can re-encode **videos recorded earlier by other apps**
-with the same screen-content recipe and write a smaller H.264 MP4.
+with the same screen-content recipe and write a smaller H.264 MP4. The same window can also just
+generate subtitles for those videos, or do "compress + subtitles" in one pass.
 
 ### 6.1 Open the compressor
 
@@ -287,7 +296,25 @@ encoder (Intel QSV / NVIDIA NVENC / AMD AMF): much faster, but files are usually
 larger than CPU encoding at a similar quality. The switch is greyed out when no usable hardware
 is found, and a failed hardware job automatically falls back to CPU encoding.
 
-### 6.4 Output folder and estimate
+### 6.4 Choose a task
+
+The *Task* dropdown decides what the batch does:
+
+| Task | What happens | When to use it |
+|---|---|---|
+| Compress only (default) | Re-encode and shrink the file | You just need a smaller file |
+| Subtitles only | No re-encoding; generate `.srt` / `.txt` for the original | The file is small enough, it only lacks subtitles |
+| Compress + subtitles | Compress first, then transcribe the **compressed** file | Get a smaller file and subtitles in one pass |
+
+- Speech recognition runs on this PC; videos are never uploaded. If the model is not installed,
+  choosing a subtitle task tells you to install it first.
+- With *Subtitles only* the quality, resolution and hardware controls are greyed out (nothing is
+  re-encoded), and subtitles are written next to the video.
+- With *Compress + subtitles* the subtitle pass starts **automatically** when compression finishes;
+  there is no second click.
+- Each row merges both phases: compressing -> subtitles queued -> subtitles xx% -> subtitles ready.
+
+### 6.5 Output folder and estimate
 
 - Output goes next to the source by default, named `<name>-min.mp4`.
 - *Change...* selects one folder for every queued file.
@@ -295,17 +322,19 @@ is found, and a failed hardware job automatically falls back to CPU encoding.
 - The line below the settings shows an upper bound for the output size; when the source bitrate
   is already low, MeetRec warns that gains may be limited.
 
-### 6.5 Start compressing
+### 6.6 Start processing
 
-*Start compressing* processes the queue one file at a time:
+The bottom-right button processes the queue one file at a time. Its label follows the task:
+*Start compressing*, *Start subtitles* or *Start processing*.
 
 - Each row shows progress and speed; the footer shows the current file and an ETA.
 - *Cancel current* stops the running file and puts it back in the queue; start again to resume.
-- *Open file* plays the result, and double-clicking a finished row does the same.
-- **Compression pauses automatically while MeetRec is recording** and resumes afterwards, so the
-  two encoders never compete for CPU.
+- *Open file* plays the result, and double-clicking a finished row does the same. Subtitle tasks
+  also offer *Open folder*.
+- **Compression and transcription both pause automatically while MeetRec is recording** and resume
+  afterwards, so they never compete with the recorder for CPU.
 
-### 6.6 Notes
+### 6.7 Notes
 
 - Compression is lossy re-encoding; already-small files may not shrink much.
 - Failures show a reason and never modify the source.
@@ -317,10 +346,10 @@ Open *⋯ More → Settings...* from the main window header. Five pages:
 
 | Page | Options |
 |---|---|
-| **General** | UI language (system / 简体中文 / English), automatic update checks, tray behavior |
+| **General** | UI language (system / 简体中文 / English), theme (system / light / dark), automatic update checks, tray behavior |
 | **Audio** | Level meter and default device related options |
 | **Recording** | Save location, file name format, encoder (Automatic / Hardware GPU / Software), post-recording actions (show completion notification / auto-open folder / minimize to tray) |
-| **Captions** | Save a meeting transcript while recording (downloads the model on first use), generate subtitles after recording, show live captions while recording, caption style (font / size / color / position), live translation and target language |
+| **Captions** | Save a meeting transcript while recording (downloads the model on first use), generate subtitles after recording (on by default), show live captions while recording, caption style (font / size / color / position), live translation and target language |
 | **About** | Version, author and project links |
 
 Encoder modes:
@@ -328,6 +357,22 @@ Encoder modes:
 - **Automatic**: CPU x264, the most compatible option and the smallest files at a given quality;
 - **Hardware (GPU)**: detects and uses Intel QSV, NVIDIA NVENC or AMD AMF. CPU usage while recording drops significantly, and it uses the same capped constant-quality recipe as the compressor, so file sizes stay close to a compressed recording (still somewhat larger than x264 at equal quality). If no working GPU encoder is found, recording stops before capture starts and asks you to switch back to Automatic or Software;
 - **Software**: forces CPU x264, excluding GPU-driver issues.
+
+Theme:
+
+- **Follow system (default)**: reads *Windows Settings → Personalization → Colors → Choose your
+  default app mode* and switches the moment Windows does;
+- **Light / Dark**: pins the theme regardless of the system;
+- The theme covers the whole app (main window, settings, compressor, window picker, toasts, every
+  dialog) and applies without a restart.
+
+Dialogs:
+
+- Info, warning and confirmation dialogs are drawn by MeetRec with the same palette as the rest of
+  the UI, so dark mode never shows a white system message box;
+- The icon colour shows severity: blue = information, amber = warning, red = error;
+- The buttons sit at the bottom right. Click them, or press Enter to confirm, Esc to cancel and Tab
+  to move between buttons; the ✕ in the top-right corner means the same as cancel.
 
 When a new version is available, the *More* menu offers to check for updates; you can download and
 install it, or open the release page. Installing exits MeetRec, replaces the portable files and
