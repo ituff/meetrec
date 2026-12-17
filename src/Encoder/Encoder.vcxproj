@@ -35,6 +35,7 @@
     <ClCompile Include="VideoPreset.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="AspectFit.h" />
     <ClInclude Include="EncoderProbe.h" />
     <ClInclude Include="FfmpegWriter.h" />
     <ClInclude Include="IVideoWriter.h" />

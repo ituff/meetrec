@@ -1,6 +1,6 @@
 # MeetRec User Manual
 
-> Applies to: MeetRec 1.8.0 · Windows 10 2004+ x64 / Windows 11 x64
+> Applies to: MeetRec 1.8.1 · Windows 10 2004+ x64 / Windows 11 x64
 > A step-by-step, illustrated guide to everyday use; this manual will also be published to the
 > GitHub Wiki once the repository goes public.
 
@@ -135,6 +135,9 @@ As soon as a window is selected the level meters go live — **verify before you
 - **Quality**: the default *Standard (1080p, 30 FPS)* is the recommended choice for meeting
   recordings; 60 FPS buys nothing for slides or talking heads and produces larger files.
   Switch presets only for high-motion demos.
+- **Aspect ratio**: the output frame is always the preset 16:9 size. If the recorded window is
+  any other shape (4:3, portrait, ultrawide), the picture is fitted at its own aspect ratio and
+  centred with black bars (letterbox/pillarbox) — it is never stretched.
 - **Save location**: defaults to a *Screen recordings* folder inside your *Videos* directory;
   click *Browse…* to change it.
 - Files are named `Recording_yyyyMMdd_HHmmss.mp4`; name collisions get a numeric suffix and

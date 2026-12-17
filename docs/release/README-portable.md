@@ -1,4 +1,4 @@
-# MeetRec 1.8.0 — Windows 10/11 x64 便携版
+# MeetRec 1.8.1 — Windows 10/11 x64 便携版
 
 MeetRec 是会议与演示的窗口录制器：选择一个应用窗口，录成干净的 MP4，可同时混入系统声音（对方）和麦克风（我的声音）。
 
@@ -39,6 +39,7 @@ MeetRec 是会议与演示的窗口录制器：选择一个应用窗口，录成
 - 录制期间不要最小化目标窗口；Windows 可能停止重绘，导致画面冻结。
 - 建议戴耳机：外放会让麦克风录到对方声音，产生回声。
 - 请选择会议软件“设置 → 设备”中正在使用的麦克风/扬声器。
+- 目标窗口不是 16:9（如 4:3、竖屏、超宽）时，录像按窗口原始比例等比缩放并居中，空余部分留黑，不会拉伸画面。
 
 ## 已知限制
 
@@ -77,7 +78,7 @@ MeetRec 是自由软件，以 GNU 通用公共许可证第 3 版（GPL-3.0）发
 
 ---
 
-# MeetRec 1.8.0 — Windows 10/11 x64 (portable)
+# MeetRec 1.8.1 — Windows 10/11 x64 (portable)
 
 Unzip the whole folder and run `MeetRec.exe`. No installer, administrator rights, or virtual-display driver is required. `ffmpeg.exe`, `ffprobe.exe`, and their DLLs are included and must stay next to the application binary so the ffmpeg recording backend and the video compressor can be discovered. The C++ runtime is linked statically, so no VC++ Redistributable is needed.
 
@@ -86,6 +87,8 @@ Compress older recordings from the title-bar **Compress videos** button or the t
 To mute your own voice in the recording, use the microphone button left of *Pause*, the tray item *Mute recording mic*, or `Ctrl+Alt+M`. This only affects the recording; the meeting app still hears you. Muting the microphone in Windows Sound settings is followed automatically. A meeting app's own Mute button is internal to that app and cannot be detected, so use MeetRec's control when the recording should be silent.
 
 If recording uses too much CPU, set **Settings → Recording → Encoder → Hardware (GPU)**: MeetRec detects and uses Intel QSV / NVIDIA NVENC / AMD AMF, which lowers CPU usage significantly and uses the same capped constant-quality recipe as the compressor, so file sizes stay close to compressed output (NVENC keeps the preset bitrate ceiling; QSV/AMF follow the content). If the graphics driver has no usable encoder, recording stops before capture and asks you to switch back to Automatic or Software.
+
+If the recorded window is not 16:9 (4:3, portrait, ultrawide, …), the frame stays at the preset 16:9 size and the window is fitted at its own aspect ratio with black bars (letterbox/pillarbox) instead of being stretched.
 
 Requirements: Windows 10 2004+ x64 or Windows 11 x64; Direct3D 11 GPU. There is no 32-bit build; 32-bit Windows 10 and ARM64 are not supported. Windows 10 reached end of regular support on 2025-10-14.
 

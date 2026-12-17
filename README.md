@@ -58,6 +58,10 @@ HDR/H.265/AV1/4K. See [docs/known-limitations.md](docs/known-limitations.md).
 
 - **Window-only capture** via Windows.Graphics.Capture — the target is recorded in place;
   nothing else leaks into the frame.
+- **Aspect ratio preserved**: the frame is always the preset 16:9 size, but a window of any
+  other shape (4:3, portrait, ultrawide) is fitted at its own aspect ratio with black bars
+  (letterbox/pillarbox) — the picture is never stretched, and the content area is as large as
+  the frame allows.
 - **Independent audio sources**: WASAPI loopback (system/participants) and microphone, either
   or both, mixed into one AAC track; video-only when both are off.
 - **Mute the recorded microphone** during a recording from the footer button, tray menu, or
@@ -417,6 +421,9 @@ audit is kept in [docs/sample-audit-idd.md](docs/sample-audit-idd.md).
 ## 功能特性
 
 - **只录一个窗口**:基于 Windows.Graphics.Capture,原位录制目标窗口,其他内容不会入镜。
+- **保持画面比例**:输出始终为预设的 16:9 画幅;窗口不是 16:9(4:3、竖屏、超宽等)时按窗口
+  原始比例等比缩放并居中,空余部分留黑(上下或左右黑边),不拉伸画面,有效内容占满画幅允许
+  的最大区域。
 - **音频声源相互独立**:WASAPI loopback(系统/对方)与麦克风,可任选或同时开启,混入一条
   AAC 音轨;两者都关闭时录制为纯视频。
 - **录制中可静音麦克风**:底部麦克风按钮、托盘菜单或 `Ctrl+Alt+M`;在 Windows 声音设置里

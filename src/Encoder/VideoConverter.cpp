@@ -1,5 +1,7 @@
 #include "VideoConverter.h"
 
+#include "AspectFit.h"
+
 #include <Infrastructure/Strings.h>
 
 #include <vector>
@@ -80,6 +82,20 @@ Result<std::unique_ptr<VideoConverter>> VideoConverter::Create(
     const RECT dstRect{0, 0, static_cast<LONG>(dstWidth), static_cast<LONG>(dstHeight)};
     converter->videoContext_->VideoProcessorSetStreamDestRect(converter->processor_.Get(), 0, TRUE,
                                                               &dstRect);
+    // The captured window rarely matches the preset aspect ratio. The stream
+    // destination rect is shrunk per source size to the aspect-preserving fit
+    // (see Convert), and everything else inside the output target rect is
+    // painted with the background colour - black - so the frame is letterboxed
+    // or pillarboxed instead of stretched.
+    converter->videoContext_->VideoProcessorSetOutputTargetRect(converter->processor_.Get(), TRUE,
+                                                                &dstRect);
+    D3D11_VIDEO_COLOR background = {};
+    background.RGBA.R = 0.0f;
+    background.RGBA.G = 0.0f;
+    background.RGBA.B = 0.0f;
+    background.RGBA.A = 1.0f;
+    converter->videoContext_->VideoProcessorSetOutputBackgroundColor(converter->processor_.Get(),
+                                                                     FALSE, &background);
 
     // Preallocate the output ring.
     D3D11_TEXTURE2D_DESC desc = {};
@@ -145,6 +161,14 @@ Result<ID3D11Texture2D*> VideoConverter::Convert(ID3D11Texture2D* bgraSource) {
         const RECT srcRect{0, 0, static_cast<LONG>(srcDesc.Width),
                            static_cast<LONG>(srcDesc.Height)};
         videoContext_->VideoProcessorSetStreamSourceRect(processor_.Get(), 0, TRUE, &srcRect);
+        // Preserve the capture's aspect ratio: fit the largest centred rect
+        // with the source's proportions into the preset frame; the video
+        // processor fills the uncovered area with the background colour.
+        const FitRect fit = FitAspectRect(srcDesc.Width, srcDesc.Height, dstWidth_, dstHeight_);
+        const RECT destRect{static_cast<LONG>(fit.x), static_cast<LONG>(fit.y),
+                            static_cast<LONG>(fit.x + fit.width),
+                            static_cast<LONG>(fit.y + fit.height)};
+        videoContext_->VideoProcessorSetStreamDestRect(processor_.Get(), 0, TRUE, &destRect);
         lastSrcWidth_ = srcDesc.Width;
         lastSrcHeight_ = srcDesc.Height;
     }

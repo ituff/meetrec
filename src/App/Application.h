@@ -75,11 +75,14 @@ public:
     // T031 verification: encodes synthetic GPU frames through the full
     // VideoConverter -> H.264 -> MP4 pipeline for a fixed duration at the
     // chosen preset. No capture or driver involvement. Returns the output
-    // path via the process exit log; exit 0 on a finalized MP4.
+    // path via the process exit log; exit 0 on a finalized MP4. A non-zero
+    // sourceWidth/sourceHeight synthesizes a capture of that size (default:
+    // the preset frame size) to exercise aspect-preserving letterboxing.
     int RunEncodeTest(int seconds, const std::wstring& presetName,
                       const std::wstring& outputDir,
                       encoder::EncoderPreference encoder = encoder::EncoderPreference::Auto,
-                      encoder::WriterBackend backend = encoder::WriterBackend::Auto);
+                      encoder::WriterBackend backend = encoder::WriterBackend::Auto,
+                      std::uint32_t sourceWidth = 0, std::uint32_t sourceHeight = 0);
 
     // ADR-007 qualification: compresses one existing file through the same
     // service the Compress window uses, printing the output path. Exit 0 on a

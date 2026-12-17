@@ -1,7 +1,9 @@
 // Virtual Screen Recorder - GPU BGRA->NV12 conversion (design.md §4.7; T031).
 //
 // Uses the D3D11 Video Processor to convert and scale captured BGRA frames
-// into NV12 textures sized for the encoder. CPU readback is prohibited in the
+// into NV12 textures sized for the encoder. The capture is fitted with its
+// own aspect ratio preserved (letterbox/pillarbox with black bars) so
+// non-16:9 windows are never stretched. CPU readback is prohibited in the
 // normal path. A small ring of NV12 textures lets the encoder consume the
 // previous frame while the next conversion runs.
 #pragma once

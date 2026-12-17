@@ -1,6 +1,7 @@
 // Encoder policy and preset tests (T030, T031): deterministic encoder
 // selection (FR-062) and spec preset table (spec.md §7.3, FR-051).
 #include "TestFramework.h"
+#include <Encoder/AspectFit.h>
 #include <Encoder/VideoWriterFactory.h>
 #include <Encoder/FfmpegWriter.h>
 #include <Encoder/EncoderProbe.h>
@@ -327,4 +328,88 @@ VSR_TEST(Encoder, HardwareRecordingArguments) {
     VSR_CHECK(amf.find(L"-rc cqp -qp_i 26 -qp_p 26 -qp_b 26") !=
               std::wstring::npos);
     VSR_CHECK(amf.find(L"-b:v") == std::wstring::npos);
+}
+
+// Non-16:9 captures are letterboxed/pillarboxed instead of stretched: the
+// fitted rect keeps the source aspect ratio, touches the constraining frame
+// edges and stays centred (even-aligned for NV12 4:2:0 chroma).
+VSR_TEST(AspectFit, ExactSixteenNineFillsFrame) {
+    const FitRect fit = FitAspectRect(1920, 1080, 1920, 1080);
+    VSR_CHECK_EQ(fit.x, 0u);
+    VSR_CHECK_EQ(fit.y, 0u);
+    VSR_CHECK_EQ(fit.width, 1920u);
+    VSR_CHECK_EQ(fit.height, 1080u);
+
+    // Same aspect at another resolution scales to the full frame.
+    const FitRect scaled = FitAspectRect(1280, 720, 1920, 1080);
+    VSR_CHECK_EQ(scaled.x, 0u);
+    VSR_CHECK_EQ(scaled.y, 0u);
+    VSR_CHECK_EQ(scaled.width, 1920u);
+    VSR_CHECK_EQ(scaled.height, 1080u);
+}
+
+VSR_TEST(AspectFit, TallerSourcePillarboxes) {
+    // 4:3 meeting window in a 16:9 frame: height-bound, bars left/right.
+    const FitRect fourByThree = FitAspectRect(1024, 768, 1920, 1080);
+    VSR_CHECK_EQ(fourByThree.width, 1440u);
+    VSR_CHECK_EQ(fourByThree.height, 1080u);
+    VSR_CHECK_EQ(fourByThree.x, 240u);
+    VSR_CHECK_EQ(fourByThree.y, 0u);
+
+    // Portrait window: still height-bound, effective area maximised.
+    const FitRect portrait = FitAspectRect(1080, 1920, 1920, 1080);
+    VSR_CHECK_EQ(portrait.width, 608u);
+    VSR_CHECK_EQ(portrait.height, 1080u);
+    VSR_CHECK_EQ(portrait.x, 656u);
+    VSR_CHECK_EQ(portrait.y, 0u);
+
+    // 720p preset: 4:3 fits 960x720 centred.
+    const FitRect lowPreset = FitAspectRect(1024, 768, 1280, 720);
+    VSR_CHECK_EQ(lowPreset.width, 960u);
+    VSR_CHECK_EQ(lowPreset.height, 720u);
+    VSR_CHECK_EQ(lowPreset.x, 160u);
+    VSR_CHECK_EQ(lowPreset.y, 0u);
+}
+
+VSR_TEST(AspectFit, WiderSourceLetterboxes) {
+    // 21:9 window in a 16:9 frame: width-bound, bars top/bottom.
+    const FitRect ultrawide = FitAspectRect(2560, 1080, 1920, 1080);
+    VSR_CHECK_EQ(ultrawide.width, 1920u);
+    VSR_CHECK_EQ(ultrawide.height, 810u);
+    VSR_CHECK_EQ(ultrawide.x, 0u);
+    VSR_CHECK_EQ(ultrawide.y, 134u);
+}
+
+VSR_TEST(AspectFit, RoundsToEvenAndStaysInFrame) {
+    // 1366x768 is slightly wider than 16:9: height rounds down to an even
+    // value, no bar row overflows the frame.
+    const FitRect nearWide = FitAspectRect(1366, 768, 1920, 1080);
+    VSR_CHECK_EQ(nearWide.width, 1920u);
+    VSR_CHECK_EQ(nearWide.height, 1078u);
+    VSR_CHECK_EQ(nearWide.x, 0u);
+    VSR_CHECK_EQ(nearWide.y, 0u);
+    VSR_CHECK((nearWide.width & 1u) == 0u);
+    VSR_CHECK((nearWide.height & 1u) == 0u);
+    VSR_CHECK((nearWide.x & 1u) == 0u);
+    VSR_CHECK((nearWide.y & 1u) == 0u);
+    VSR_CHECK(nearWide.x + nearWide.width <= 1920u);
+    VSR_CHECK(nearWide.y + nearWide.height <= 1080u);
+
+    // Odd source dimensions never produce an out-of-frame or odd rect.
+    const FitRect odd = FitAspectRect(1001, 777, 1920, 1080);
+    VSR_CHECK(odd.width >= 2u && odd.height >= 2u);
+    VSR_CHECK(odd.x + odd.width <= 1920u);
+    VSR_CHECK(odd.y + odd.height <= 1080u);
+    VSR_CHECK((odd.width & 1u) == 0u);
+    VSR_CHECK((odd.height & 1u) == 0u);
+}
+
+VSR_TEST(AspectFit, DegenerateInputsFallBackToFullFrame) {
+    const FitRect noSource = FitAspectRect(0, 0, 1920, 1080);
+    VSR_CHECK_EQ(noSource.width, 1920u);
+    VSR_CHECK_EQ(noSource.height, 1080u);
+
+    const FitRect noFrame = FitAspectRect(1280, 720, 0, 0);
+    VSR_CHECK_EQ(noFrame.width, 0u);
+    VSR_CHECK_EQ(noFrame.height, 0u);
 }

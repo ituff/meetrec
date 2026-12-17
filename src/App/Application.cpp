@@ -290,7 +290,8 @@ int Application::RunSelfCheck() {
 int Application::RunEncodeTest(int seconds, const std::wstring& presetName,
                                const std::wstring& outputDir,
                                encoder::EncoderPreference encoderPreference,
-                               encoder::WriterBackend backend) {
+                               encoder::WriterBackend backend,
+                               std::uint32_t sourceWidth, std::uint32_t sourceHeight) {
     // T031 verification: encode synthetic GPU frames through the production
     // conversion + encoder + MP4 sink path without any display dependency.
     AttachParentConsole();
@@ -366,12 +367,16 @@ int Application::RunEncodeTest(int seconds, const std::wstring& presetName,
     }
 
     // 5. Synthetic source: animated gradient + moving block, uploaded to a
-    // BGRA texture and pushed through the production pipeline.
+    // BGRA texture and pushed through the production pipeline. The source
+    // size defaults to the preset frame; a different size simulates a
+    // non-16:9 captured window (letterbox/pillarbox verification).
+    const std::uint32_t srcWidth = sourceWidth > 0 ? sourceWidth : params.width;
+    const std::uint32_t srcHeight = sourceHeight > 0 ? sourceHeight : params.height;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> source;
     {
         D3D11_TEXTURE2D_DESC desc = {};
-        desc.Width = params.width;
-        desc.Height = params.height;
+        desc.Width = srcWidth;
+        desc.Height = srcHeight;
         desc.MipLevels = 1;
         desc.ArraySize = 1;
         desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -385,39 +390,42 @@ int Application::RunEncodeTest(int seconds, const std::wstring& presetName,
 
     const std::uint32_t frameCount = params.fps * static_cast<std::uint32_t>(seconds);
     const std::int64_t frameDuration = encoder::FrameDuration100Ns(params.fps);
-    std::vector<std::uint8_t> pixels(static_cast<size_t>(params.width) * params.height * 4);
+    std::vector<std::uint8_t> pixels(static_cast<size_t>(srcWidth) * srcHeight * 4);
 
     // Base gradient is rendered ONCE: regenerating 8 MB per frame on the CPU
     // could not sustain the 60 fps presets, the paced feed fell behind wall
     // time, and the CFR container honestly recorded the overrun as excess
     // duration. Per frame only the moving block is repainted (temporal
     // motion for the validator), then the texture is uploaded.
-    for (std::uint32_t y = 0; y < params.height; ++y) {
-        auto* row = pixels.data() + static_cast<size_t>(y) * params.width * 4;
-        for (std::uint32_t x = 0; x < params.width; ++x) {
-            row[x * 4 + 0] = static_cast<std::uint8_t>(x * 255 / params.width);      // B
-            row[x * 4 + 1] = static_cast<std::uint8_t>(y * 255 / params.height);     // G
-            row[x * 4 + 2] = 0x40;                                                   // R
-            row[x * 4 + 3] = 0xFF;                                                   // A
+    for (std::uint32_t y = 0; y < srcHeight; ++y) {
+        auto* row = pixels.data() + static_cast<size_t>(y) * srcWidth * 4;
+        for (std::uint32_t x = 0; x < srcWidth; ++x) {
+            row[x * 4 + 0] = static_cast<std::uint8_t>(x * 255 / srcWidth);      // B
+            row[x * 4 + 1] = static_cast<std::uint8_t>(y * 255 / srcHeight);     // G
+            row[x * 4 + 2] = 0x40;                                               // R
+            row[x * 4 + 3] = 0xFF;                                               // A
         }
     }
 
-    wprintf(L"[encode-test] encoding %u synthetic frames (%ux%u@%u) via %s (backend %hs)\n",
-            frameCount, params.width, params.height, params.fps, cap.name.c_str(),
-            encoder::ToString(resolvedBackend));
+    wprintf(L"[encode-test] encoding %u synthetic frames (%ux%u@%u, source %ux%u) via %s "
+            L"(backend %hs)\n",
+            frameCount, params.width, params.height, params.fps, srcWidth, srcHeight,
+            cap.name.c_str(), encoder::ToString(resolvedBackend));
 
     // Real-time pacing: the sink writer's WriteSample provides no backpressure,
     // so feeding faster than the nominal rate grows the MFT queue without
     // bound. Production frames arrive at wall-clock cadence from capture; the
     // test paces identically so soak memory reflects production behavior.
     const auto pacingStart = std::chrono::steady_clock::now();
+    const std::uint32_t blockW = std::min(160u, srcWidth);
+    const std::uint32_t blockH = std::min(90u, srcHeight);
     for (std::uint32_t f = 0; f < frameCount; ++f) {
         // Moving block repaint (test-only temporal motion).
-        const std::uint32_t bx = (f * 7) % (params.width - 160);
-        const std::uint32_t by = (f * 3) % (params.height - 90);
-        for (std::uint32_t y = by; y < std::min(by + 90u, params.height); ++y) {
-            auto* row = pixels.data() + static_cast<size_t>(y) * params.width * 4;
-            for (std::uint32_t x = bx; x < std::min(bx + 160u, params.width); ++x) {
+        const std::uint32_t bx = (f * 7) % std::max(1u, srcWidth - blockW + 1);
+        const std::uint32_t by = (f * 3) % std::max(1u, srcHeight - blockH + 1);
+        for (std::uint32_t y = by; y < std::min(by + blockH, srcHeight); ++y) {
+            auto* row = pixels.data() + static_cast<size_t>(y) * srcWidth * 4;
+            for (std::uint32_t x = bx; x < std::min(bx + blockW, srcWidth); ++x) {
                 row[x * 4 + 0] = 0xFF;
                 row[x * 4 + 1] = 0x40;
                 row[x * 4 + 2] = 0x20;
@@ -426,7 +434,7 @@ int Application::RunEncodeTest(int seconds, const std::wstring& presetName,
 
         D3D11_SUBRESOURCE_DATA init = {};
         init.pSysMem = pixels.data();
-        init.SysMemPitch = params.width * 4;
+        init.SysMemPitch = srcWidth * 4;
         device.Context()->UpdateSubresource(source.Get(), 0, nullptr, pixels.data(),
                                             init.SysMemPitch, 0);
 
@@ -1208,6 +1216,8 @@ struct DevRecordOptions {
     bool postTranscript = false;
     std::wstring audioOutId; // empty = Windows default endpoint
     std::wstring audioInId;
+    std::uint32_t sourceWidth = 0;  // --encode-test only: 0 = preset frame size
+    std::uint32_t sourceHeight = 0;
 };
 
 // Shared parser for the recording CLI modes. `--audio` is a bare boolean
@@ -1249,6 +1259,14 @@ DevRecordOptions ParseDevRecordOptions(int argc, wchar_t* argv[]) {
         } else if (wcscmp(argv[i], L"--backend") == 0) {
             o.backend = vsr::encoder::WriterBackendFromString(vsr::WideToUtf8(argv[i + 1]));
             ++i;
+        } else if (wcscmp(argv[i], L"--source-size") == 0) {
+            unsigned w = 0;
+            unsigned h = 0;
+            if (swscanf_s(argv[i + 1], L"%ux%u", &w, &h) == 2 && w > 0 && h > 0) {
+                o.sourceWidth = w;
+                o.sourceHeight = h;
+            }
+            ++i;
         }
     }
     return o;
@@ -1278,8 +1296,9 @@ int wmain(int argc, wchar_t* argv[]) {
 
     if (argc >= 2 && wcscmp(argv[1], L"--encode-test") == 0) {
         const DevRecordOptions o = ParseDevRecordOptions(argc, argv);
-        const int code = Application::Instance().RunEncodeTest(o.seconds, o.preset, o.outputDir,
-                                                               o.encoder, o.backend);
+        const int code = Application::Instance().RunEncodeTest(
+            o.seconds, o.preset, o.outputDir, o.encoder, o.backend, o.sourceWidth,
+            o.sourceHeight);
         if (coInit == S_OK || coInit == S_FALSE) CoUninitialize();
         return code;
     }
