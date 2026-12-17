@@ -36,6 +36,31 @@ std::wstring TempDirectory() {
     return dir.wstring();
 }
 
+// Sets a process environment variable for the lifetime of the object and
+// restores the previous value afterwards. Tests that drive TranscodeService
+// use it to point tool discovery at non-executable stubs so no real
+// ffmpeg/ffprobe child process (or hardware-encoder probe) is spawned.
+class ScopedEnvVar {
+public:
+    ScopedEnvVar(const wchar_t* name, const std::wstring& value) : name_(name) {
+        wchar_t buffer[32768] = {};
+        const DWORD len = GetEnvironmentVariableW(name, buffer, 32768);
+        if (len > 0 && len < 32768) {
+            hadOld_ = true;
+            old_.assign(buffer, len);
+        }
+        SetEnvironmentVariableW(name, value.c_str());
+    }
+    ~ScopedEnvVar() { SetEnvironmentVariableW(name_.c_str(), hadOld_ ? old_.c_str() : nullptr); }
+    ScopedEnvVar(const ScopedEnvVar&) = delete;
+    ScopedEnvVar& operator=(const ScopedEnvVar&) = delete;
+
+private:
+    std::wstring name_;
+    std::wstring old_;
+    bool hadOld_ = false;
+};
+
 } // namespace
 
 VSR_TEST(Transcode, ChildCaptureReadsStdoutAndExitCode) {
@@ -329,8 +354,22 @@ VSR_TEST(Transcode, OutputNamingAvoidsExistingFiles) {
 }
 
 VSR_TEST(Transcode, FileAddedAfterFinishedBatchWaitsForStart) {
-    TranscodeService service;
+    // Drive the queue with non-executable tool stubs: CreateProcess rejects
+    // them instantly, so this asserts queue state transitions without
+    // spawning real ffmpeg/ffprobe. On CI the runner's ffmpeg can spend longer
+    // in the startup hardware-encoder probe than any wall-clock budget this
+    // test could reasonably carry.
     const std::filesystem::path dir = TempDirectory();
+    const std::filesystem::path stubFfmpeg = dir / L"stub-ffmpeg.exe";
+    const std::filesystem::path stubFfprobe = dir / L"stub-ffprobe.exe";
+    {
+        std::ofstream(stubFfmpeg, std::ios::binary).put('\0');
+        std::ofstream(stubFfprobe, std::ios::binary).put('\0');
+    }
+    ScopedEnvVar ffmpegEnv(L"VSR_FFMPEG_PATH", stubFfmpeg.wstring());
+    ScopedEnvVar ffprobeEnv(L"VSR_FFPROBE_PATH", stubFfprobe.wstring());
+
+    TranscodeService service;
     const std::filesystem::path first = dir / L"missing-input-1.mp4";
     const std::filesystem::path second = dir / L"missing-input-2.mp4";
     std::error_code ec;
@@ -340,10 +379,8 @@ VSR_TEST(Transcode, FileAddedAfterFinishedBatchWaitsForStart) {
     VSR_CHECK(service.Add(first, {}) != 0);
     service.Start(Quality::Standard, Resolution::Keep);
 
-    // Probing spawns ffprobe with a 15 s child timeout, and a cold antivirus
-    // scan of that binary can eat most of it on a loaded machine. Wait longer
-    // than the child timeout so this asserts the state transition rather than
-    // how fast the probe happened to return.
+    // The stub failures are immediate; the generous iteration count only
+    // guards against scheduler stalls on a loaded runner.
     constexpr int kProbeWaitIterations = 1200;  // 1200 * 25 ms = 30 s
 
     bool finished = false;

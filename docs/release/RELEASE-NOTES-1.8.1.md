@@ -26,6 +26,8 @@ MeetRec 1.8.1 修正了**非 16:9 窗口录制画面被拉伸变形**的问题�
 - `--encode-test` 新增 `--source-size WxH`，可用任意尺寸的合成源验证留黑效果
   （例如 `--source-size 1024x768`）。
 - 新增 5 个 `AspectFit.*` 单元测试，单元测试总数 112 → 117。
+- 修复 `Transcode.FileAddedAfterFinishedBatchWaitsForStart` 在 CI 上偶发超时：该用例改用
+  不可执行的工具桩，不再依赖真实 ffmpeg / ffprobe 的启动与硬件编码器探测耗时。
 
 ### 兼容性
 
