@@ -20,6 +20,16 @@
 
 namespace vsr::app {
 
+// Where live caption translations go. The default (useAi == false) is the free
+// Bing/Edge endpoint; when the user picked a translation model in Settings > AI
+// the worker sends each cue through the configured OpenAI-compatible chat API.
+struct CaptionTranslationBackend {
+    bool useAi = false;
+    std::string endpoint;
+    std::string apiKey;
+    std::string model;
+};
+
 class CaptionTranslator {
 public:
     explicit CaptionTranslator(std::shared_ptr<speech::CaptionFeed> feed);
@@ -31,6 +41,10 @@ public:
     // Changes the target language and clears previous translations so the
     // visible cues are re-translated.
     void SetTargetLanguage(const std::string& language);
+
+    // Switches between Bing and an LLM translation model. New cues use the new
+    // backend; already translated cues stay visible.
+    void SetBackend(const CaptionTranslationBackend& backend);
 
     // Called from the UI thread (200 ms timer). `enabled` gates network use;
     // when false, pending jobs are dropped and the worker stops applying
@@ -55,6 +69,7 @@ private:
     std::deque<Job> queue_;
     std::set<std::uint64_t> inFlight_;
     std::string target_ = "en";
+    CaptionTranslationBackend backend_;
     bool enabled_ = false;
     bool stopping_ = false;
 };

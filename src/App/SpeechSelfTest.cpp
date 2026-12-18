@@ -11,6 +11,9 @@
 #include "ModelDownloader.h"
 #include "PostTranscript.h"
 
+#include <Application/AiClient.h>
+#include <Application/AiConfig.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -191,7 +194,9 @@ int RunTranscribeRecordingTest(int argc, wchar_t* argv[]) {
 
     if (argc < 3) {
         wprintf(L"usage: MeetRec --transcribe-recording <mp4> [--model <dir>] "
-                L"[--out <base>] [--lang zh|en] [--service]\n");
+                L"[--out <base>] [--lang zh|en] [--service] [--endpoint <url>] "
+                L"[--key <api-key>] [--stt-model <model>] [--summary-model <model>] "
+                L"[--summary-lang zh|en] [--summary-only]\n");
         return 2;
     }
 
@@ -205,6 +210,11 @@ int RunTranscribeRecordingTest(int argc, wchar_t* argv[]) {
             ++i;
             continue;
         }
+        if (wcscmp(argv[i], L"--summary-only") == 0) {
+            request.summaryOnly = true;
+            ++i;
+            continue;
+        }
         if (i + 1 >= argc) break;
         if (wcscmp(argv[i], L"--model") == 0) {
             request.speechModelDirectory = argv[i + 1];
@@ -212,6 +222,16 @@ int RunTranscribeRecordingTest(int argc, wchar_t* argv[]) {
             request.outputBase = argv[i + 1];
         } else if (wcscmp(argv[i], L"--lang") == 0) {
             chinese = wcscmp(argv[i + 1], L"en") != 0;
+        } else if (wcscmp(argv[i], L"--endpoint") == 0) {
+            request.aiEndpoint = WideToUtf8(argv[i + 1]);
+        } else if (wcscmp(argv[i], L"--key") == 0) {
+            request.aiApiKey = WideToUtf8(argv[i + 1]);
+        } else if (wcscmp(argv[i], L"--stt-model") == 0) {
+            request.speechToTextModel = WideToUtf8(argv[i + 1]);
+        } else if (wcscmp(argv[i], L"--summary-model") == 0) {
+            request.summaryModel = WideToUtf8(argv[i + 1]);
+        } else if (wcscmp(argv[i], L"--summary-lang") == 0) {
+            request.summaryLanguage = WideToUtf8(argv[i + 1]);
         }
         i += 2;
     }
@@ -274,7 +294,61 @@ int RunTranscribeRecordingTest(int argc, wchar_t* argv[]) {
             static_cast<long long>(result.elapsedMs));
     wprintf(L"[transcribe] srt: %s\n", result.srt.c_str());
     wprintf(L"[transcribe] txt: %s\n", result.txt.c_str());
+    if (!result.summary.empty()) {
+        wprintf(L"[transcribe] summary: %s\n", result.summary.c_str());
+    }
+    if (!result.summaryError.empty()) {
+        wprintf(L"[transcribe] summary failed: %s\n", result.summaryError.c_str());
+    }
     return 0;
+}
+
+int RunAiSelfTest(int argc, wchar_t* argv[]) {
+    if (argc < 3) {
+        wprintf(L"usage: MeetRec --ai-models-test <endpoint> [--key <api-key>]\n"
+                L"       MeetRec --ai-chat-test <endpoint> --model <model> [--key <api-key>] "
+                L"[--prompt <text>]\n");
+        return 2;
+    }
+    const std::wstring mode = argv[1];
+    ai::EndpointConfig config;
+    config.endpoint = WideToUtf8(argv[2]);
+    std::string model;
+    std::wstring prompt;
+    for (int i = 3; i + 1 < argc; i += 2) {
+        if (wcscmp(argv[i], L"--key") == 0) config.apiKey = WideToUtf8(argv[i + 1]);
+        else if (wcscmp(argv[i], L"--model") == 0) model = WideToUtf8(argv[i + 1]);
+        else if (wcscmp(argv[i], L"--prompt") == 0) prompt = argv[i + 1];
+    }
+    if (mode == L"--ai-models-test") {
+        const ai::ModelListResult result = ai::ListModels(config);
+        if (!result.ok) {
+            wprintf(L"[ai-models] FAILED: %s\n", result.error.c_str());
+            return 1;
+        }
+        wprintf(L"[ai-models] %zu models\n", result.models.size());
+        for (size_t i = 0; i < result.models.size() && i < 12; ++i) {
+            wprintf(L"  %hs\n", result.models[i].c_str());
+        }
+        return 0;
+    }
+    if (mode == L"--ai-chat-test") {
+        if (model.empty()) {
+            wprintf(L"[ai-chat] --model is required\n");
+            return 2;
+        }
+        const std::wstring text = prompt.empty() ? L"Reply with OK." : prompt;
+        const ai::ChatResult result = ai::ChatCompletion(
+            config, model, "You are a helpful assistant.", WideToUtf8(text), 0.1, 128, 60000);
+        if (!result.ok) {
+            wprintf(L"[ai-chat] FAILED: %s\n", result.error.c_str());
+            return 1;
+        }
+        wprintf(L"[ai-chat] %s\n", result.text.c_str());
+        return 0;
+    }
+    wprintf(L"[ai] unknown mode\n");
+    return 2;
 }
 
 int RunSpeechSelfTest(int argc, wchar_t* argv[]) {    LogConfig logConfig;

@@ -22,11 +22,13 @@
 #include <Encoder/AudioCapture.h>
 #include <Encoder/EncoderProbe.h>
 #include <Encoder/VideoWriterFactory.h>
+#include <Application/AiConfig.h>
 #include <Infrastructure/Error.h>
 #include <Infrastructure/Log.h>
 #include <Infrastructure/Paths.h>
 #include <Infrastructure/Settings.h>
 #include <Infrastructure/Strings.h>
+#include <Speech/SpeechModelPack.h>
 #include <Update/UpdateApplier.h>
 #include <Update/UpdateChecker.h>
 
@@ -86,6 +88,52 @@ struct UpdateCheckPayload {
     update::ReleaseInfo release;
     std::wstring error;
 };
+
+CaptionTranslationBackend MakeTranslationBackend(const Settings& settings) {
+    CaptionTranslationBackend backend;
+    if (!settings.aiTranslationModel.empty() &&
+        ai::CheckChatModel(settings, ai::ModelRole::Translation,
+                           settings.aiTranslationModel) == ai::Readiness::Ready) {
+        const ai::EndpointConfig config = ai::EndpointConfigFromSettings(settings);
+        backend.useAi = true;
+        backend.endpoint = config.endpoint;
+        backend.apiKey = config.apiKey;
+        backend.model = settings.aiTranslationModel;
+    }
+    return backend;
+}
+
+PostTranscriptRequest MakePostTranscriptRequest(const Settings& settings,
+                                                const std::wstring& speechModelDirectory,
+                                                bool chinese,
+                                                const std::filesystem::path& recording,
+                                                bool summaryOnly) {
+    PostTranscriptRequest request;
+    request.recording = recording;
+    request.speechModelDirectory = speechModelDirectory;
+    request.chinese = chinese;
+    request.numThreads = PostTranscriptService::DefaultThreadCount();
+    request.summaryOnly = summaryOnly;
+    const ai::EndpointConfig config = ai::EndpointConfigFromSettings(settings);
+    if (!summaryOnly) {
+        const bool localReady =
+            speech::LocateSpeechModel(std::filesystem::path(speechModelDirectory)).ready;
+        if (ai::IsCloudSpeechToText(settings) &&
+            ai::CheckSpeechToText(settings, localReady) == ai::Readiness::Ready) {
+            request.aiEndpoint = config.endpoint;
+            request.aiApiKey = config.apiKey;
+            request.speechToTextModel = settings.aiSpeechToTextModel;
+        }
+    }
+    if (ai::CheckChatModel(settings, ai::ModelRole::Summary, settings.aiSummaryModel) ==
+        ai::Readiness::Ready) {
+        request.aiEndpoint = config.endpoint;
+        request.aiApiKey = config.apiKey;
+        request.summaryModel = settings.aiSummaryModel;
+        request.summaryLanguage = chinese ? "zh" : "en";
+    }
+    return request;
+}
 
 Gdiplus::RectF RectFOf(const RECT& rect) {
     return Gdiplus::RectF(static_cast<float>(rect.left), static_cast<float>(rect.top),
@@ -1010,8 +1058,10 @@ void MainWindow::UpdatePostTranscriptStatus(const StatusSnapshot& snap) {
 
     postTranscriptProgress_ = std::clamp(status.progress, 0.0, 1.0);
     const int percent = static_cast<int>(postTranscriptProgress_ * 100.0);
-    const std::wstring text = i18n::Format(
-        i18n::Str::ResultSubtitlesRunning, {std::to_wstring(percent)});
+    const std::wstring text =
+        activePostSummaryOnly_
+            ? i18n::Text(i18n::Str::ResultSummaryRunning)
+            : i18n::Format(i18n::Str::ResultSubtitlesRunning, {std::to_wstring(percent)});
     if (postTranscriptUi_ != PostTranscriptUi::Running || postTranscriptUiText_ != text) {
         postTranscriptUi_ = PostTranscriptUi::Running;
         postTranscriptUiText_ = text;
@@ -1023,17 +1073,66 @@ void MainWindow::HandlePostTranscriptResult(const PostTranscriptResult& result) 
     const bool current =
         page_ == Page::Result && !resultPath_.empty() &&
         std::filesystem::path(resultPath_) == result.recording;
+    if (result.summaryOnly) {
+        activePostSummaryOnly_ = false;
+        if (result.ok) {
+            if (current) {
+                postTranscriptUi_ = PostTranscriptUi::Done;
+                postTranscriptUiText_ = i18n::Format(
+                    i18n::Str::ResultSummaryOnlyDone,
+                    {BaseName(result.summary.wstring())});
+            }
+            if (showNotification_) {
+                ShowToast(i18n::Text(i18n::Str::ToastSummaryTitle),
+                          BaseName(result.summary.wstring()),
+                          i18n::Text(i18n::Str::ToastSummaryBody), false, false);
+            }
+        } else {
+            if (current) {
+                postTranscriptUi_ = PostTranscriptUi::Failed;
+                postTranscriptUiText_ = i18n::Text(i18n::Str::ResultSummaryOnlyFailed);
+            }
+            log::Warning("UI", "MEETING_SUMMARY_FAILED", L"",
+                         L"Meeting summary generation failed; see the speech log entry.",
+                         {{"recording", WideToUtf8(result.recording.wstring())},
+                          {"detail", WideToUtf8(result.error)}});
+            ShowToast(i18n::Text(i18n::Str::ToastSummaryFailedTitle),
+                      BaseName(result.recording.wstring()),
+                      i18n::Text(i18n::Str::ToastSummaryFailedBody), true, false);
+        }
+        InvalidateAll();
+        return;
+    }
 
     if (result.ok) {
         if (current) {
             postTranscriptUi_ = PostTranscriptUi::Done;
-            postTranscriptUiText_ = i18n::Format(
-                i18n::Str::ResultSubtitlesDone, {BaseName(result.srt.wstring())});
+            if (!result.summary.empty()) {
+                postTranscriptUiText_ = i18n::Format(
+                    i18n::Str::ResultSummaryDone,
+                    {BaseName(result.summary.wstring())});
+            } else if (!result.summaryError.empty()) {
+                postTranscriptUi_ = PostTranscriptUi::Failed;
+                postTranscriptUiText_ = i18n::Text(i18n::Str::ResultSummaryFailed);
+            } else {
+                postTranscriptUiText_ = i18n::Format(
+                    i18n::Str::ResultSubtitlesDone, {BaseName(result.srt.wstring())});
+            }
         }
         if (showNotification_) {
-            ShowToast(i18n::Text(i18n::Str::ToastSubtitlesTitle),
-                      BaseName(result.srt.wstring()),
-                      i18n::Text(i18n::Str::ToastSubtitlesBody), false, false);
+            if (!result.summary.empty()) {
+                ShowToast(i18n::Text(i18n::Str::ToastSummaryTitle),
+                          BaseName(result.summary.wstring()),
+                          i18n::Text(i18n::Str::ToastSummaryBody), false, false);
+            } else if (!result.summaryError.empty()) {
+                ShowToast(i18n::Text(i18n::Str::ToastSummaryFailedTitle),
+                          BaseName(result.recording.wstring()),
+                          i18n::Text(i18n::Str::ToastSummaryFailedBody), true, false);
+            } else {
+                ShowToast(i18n::Text(i18n::Str::ToastSubtitlesTitle),
+                          BaseName(result.srt.wstring()),
+                          i18n::Text(i18n::Str::ToastSubtitlesBody), false, false);
+            }
         }
     } else if (result.noSpeech) {
         if (current) {
@@ -1746,9 +1845,12 @@ void MainWindow::DrawResultPage(Gdiplus::Graphics& graphics) {
         sub = i18n::Text(i18n::Str::ResultSavedHint);
     }
     // The post-recording subtitle job is asynchronous; while it runs (and
-    // after it settles) the saved hint is replaced by its status. Recording
-    // errors keep the error text, which is more important.
-    if (!resultHadError_ && !resultTargetLost_ &&
+    // after it settles) the saved hint is replaced by its status. Only a
+    // failed/empty recording keeps its error text. A closed target window is
+    // a normal save path (see Coordinator StopReason::TargetLost) — it must
+    // not hide a live subtitle job, otherwise the user cannot see progress or
+    // the "keep MeetRec open" reminder and closes the app mid-transcription.
+    if (!resultHadError_ &&
         postTranscriptUi_ != PostTranscriptUi::None && !postTranscriptUiText_.empty()) {
         sub = postTranscriptUiText_;
         if (postTranscriptUi_ == PostTranscriptUi::Failed) {
@@ -1885,8 +1987,10 @@ void MainWindow::DrawResultPage(Gdiplus::Graphics& graphics) {
     // The post-recording subtitle job runs after the file is saved. Show real
     // progress plus an explicit "keep the app open" reminder: quitting the
     // process cancels the job, so the user must know before reaching for the
-    // close button.
-    if (!resultHadError_ && !resultTargetLost_ &&
+    // close button. A target window closing is a normal way to end a meeting
+    // recording, so it must not suppress this bar — that was hiding the job
+    // exactly when it was running.
+    if (!resultHadError_ &&
         (postTranscriptUi_ == PostTranscriptUi::Queued ||
          postTranscriptUi_ == PostTranscriptUi::Running)) {
         const Gdiplus::RectF track = layout_.resultProgress;
@@ -2520,6 +2624,7 @@ void MainWindow::LoadSettings() {
     captionOffsetY_ = settings.captionOffsetY;
     translateCaptions_ = settings.translateCaptions;
     captionTranslationLanguage_ = settings.captionTranslationLanguage;
+    translationBackend_ = MakeTranslationBackend(settings);
     speechModelDirectory_ = settings.speechModelDirectory;
     showPreview_ = settings.showPreview;
     captureCursor_ = settings.captureCursor;
@@ -2583,6 +2688,7 @@ void MainWindow::ApplySettingsFromStore() {
     }
     translateCaptions_ = settings.translateCaptions;
     captionTranslationLanguage_ = settings.captionTranslationLanguage;
+    translationBackend_ = MakeTranslationBackend(settings);
     speechModelDirectory_ = settings.speechModelDirectory;
     showPreview_ = settings.showPreview;
     captureCursor_ = settings.captureCursor;
@@ -2798,7 +2904,19 @@ void MainWindow::MaybeWarnMissingModel() {
     // Post-recording subtitles are on by default, so only an explicit "off"
     // reaches this point as false: that is the user's choice, never nag.
     if (!settings.generateTranscriptAfterRecording) return;
-    if (PostTranscriptModelReady(settings.speechModelDirectory)) return;
+    if (ai::CheckSpeechToText(settings, PostTranscriptModelReady(settings.speechModelDirectory)) ==
+        ai::Readiness::Ready) {
+        return;
+    }
+    if (ai::IsCloudSpeechToText(settings)) {
+        // Cloud speech-to-text is selected but incomplete; the settings page
+        // shows the exact missing field, so do not offer the local download.
+        modelWarningShown_ = true;
+        log::Warning("UI", "STARTUP_CLOUD_STT_NOT_READY", L"",
+                     L"Post-recording subtitles are enabled with cloud speech-to-text, "
+                     L"but the cloud configuration is incomplete.");
+        return;
+    }
 
     modelWarningShown_ = true;
     log::Warning("UI", "STARTUP_MODEL_MISSING", L"",
@@ -2830,12 +2948,11 @@ void MainWindow::ShowCompressWindow() {
             },
             compressHardware_,
             [this](const std::filesystem::path& target) {
-                PostTranscriptRequest request;
-                request.recording = target;
-                request.speechModelDirectory = speechModelDirectory_;
-                request.chinese = i18n::CurrentLanguage() == i18n::Language::ZhCn;
-                request.numThreads = PostTranscriptService::DefaultThreadCount();
-                return request;
+                SettingsStore store;
+                const Settings settings = store.Load(nullptr);
+                return MakePostTranscriptRequest(
+                    settings, speechModelDirectory_,
+                    i18n::CurrentLanguage() == i18n::Language::ZhCn, target, false);
             });
     }
     compressor_->Show();
@@ -3256,20 +3373,30 @@ void MainWindow::OnStartClicked() {
     request.captureAudio = systemAudio_;
     request.captureMicrophone = microphone_;
     request.generateTranscript = generateTranscript_;
+    SettingsStore settingsStore;
+    bool usedDefaults = false;
+    const Settings currentSettings = settingsStore.Load(&usedDefaults);
+
     // Both options on means the live session writes the transcript; the post
     // job must not run twice for the same recording.
     const bool wantPostTranscript =
         generateTranscriptAfterRecording_ && !generateTranscript_;
-    // The setting is on by default, so a machine without the model pack must
-    // not end every recording with a failed subtitle job.
-    postTranscriptNoModel_ =
-        wantPostTranscript && !PostTranscriptModelReady(speechModelDirectory_);
+    // The setting is on by default, so a machine without a usable speech-to-text
+    // backend must not end every recording with a failed subtitle job.
+    const bool sttReady =
+        ai::CheckSpeechToText(currentSettings,
+                              PostTranscriptModelReady(speechModelDirectory_)) ==
+        ai::Readiness::Ready;
+    postTranscriptNoModel_ = wantPostTranscript && !sttReady;
+    postTranscriptNoStt_ = postTranscriptNoModel_ && ai::IsCloudSpeechToText(currentSettings);
     activePostTranscript_ = wantPostTranscript && !postTranscriptNoModel_;
+    activePostSummaryOnly_ = false;
     if (postTranscriptNoModel_) {
         log::Warning("UI", "POST_TRANSCRIPT_MODEL_MISSING", L"",
-                     L"Post-recording subtitles are enabled but the model pack is "
-                     L"not installed; this recording will not get subtitles.",
-                     {{"directory", WideToUtf8(speechModelDirectory_)}});
+                     L"Post-recording subtitles are enabled but speech-to-text is not "
+                     L"ready; this recording will not get subtitles.",
+                     {{"directory", WideToUtf8(speechModelDirectory_)},
+                      {"cloud", ai::IsCloudSpeechToText(currentSettings) ? "1" : "0"}});
     }
     request.generateTranscriptAfterRecording = activePostTranscript_;
     request.speechModelDirectory = speechModelDirectory_;
@@ -3278,12 +3405,8 @@ void MainWindow::OnStartClicked() {
     request.captureCursor = captureCursor_;
     request.audioOutputDeviceId = SelectedAudioDeviceId(true);
     request.audioInputDeviceId = SelectedAudioDeviceId(false);
-    {
-        SettingsStore store;
-        bool usedDefaults = false;
-        request.backend =
-            encoder::WriterBackendFromString(store.Load(&usedDefaults).encoderBackend);
-    }
+    request.backend =
+        encoder::WriterBackendFromString(currentSettings.encoderBackend);
     PersistSettings();
     lastActiveElapsedMs_ = 0;
     postTranscriptUi_ = PostTranscriptUi::None;
@@ -3429,6 +3552,7 @@ void MainWindow::UpdateCaptionOverlay(AppState state) {
 
     if (captionTranslator_) {
         captionTranslator_->SetTargetLanguage(captionTranslationLanguage_);
+        captionTranslator_->SetBackend(translationBackend_);
         captionTranslator_->Poll(wanted && translateCaptions_);
     }
 
@@ -3676,6 +3800,7 @@ void MainWindow::OnResultRecordAgain() {
     errorCode_ = ErrorCode::None;
     errorDetail_.clear();
     activePostTranscript_ = false;
+    activePostSummaryOnly_ = false;
     postTranscriptUi_ = PostTranscriptUi::None;
     postTranscriptUiText_.clear();
     postTranscriptProgress_ = 0.0;
@@ -3783,18 +3908,42 @@ void MainWindow::FinishRecording(const StatusSnapshot& snap) {
     if (activePostTranscript_ && !emptyRecording && !snap.finalPath.empty() &&
         std::filesystem::path(path) == std::filesystem::path(snap.finalPath)) {
         EnsurePostTranscriptService();
-        PostTranscriptRequest postRequest;
-        postRequest.recording = snap.finalPath;
-        postRequest.speechModelDirectory = speechModelDirectory_;
-        postRequest.chinese = i18n::CurrentLanguage() == i18n::Language::ZhCn;
-        postRequest.numThreads = PostTranscriptService::DefaultThreadCount();
+        SettingsStore settingsStore;
+        const Settings settings = settingsStore.Load(nullptr);
+        PostTranscriptRequest postRequest = MakePostTranscriptRequest(
+            settings, speechModelDirectory_,
+            i18n::CurrentLanguage() == i18n::Language::ZhCn, snap.finalPath, false);
         if (postTranscript_->Enqueue(postRequest)) {
+            activePostSummaryOnly_ = false;
             postTranscriptUi_ = PostTranscriptUi::Queued;
             postTranscriptUiText_ = i18n::Text(i18n::Str::ResultSubtitlesQueued);
             postTranscriptProgress_ = 0.0;
             log::Info("UI", "POST_TRANSCRIPT_QUEUED", L"",
                       L"Queued post-recording subtitle generation.",
                       {{"recording", WideToUtf8(snap.finalPath)}});
+        }
+    } else if (generateTranscript_ && !emptyRecording && !snap.finalPath.empty() &&
+               std::filesystem::path(path) == std::filesystem::path(snap.finalPath)) {
+        // Live transcript path: the SRT/TXT pair is already written, so a
+        // configured summary model only needs a summary-only background job.
+        SettingsStore settingsStore;
+        const Settings settings = settingsStore.Load(nullptr);
+        if (ai::CheckChatModel(settings, ai::ModelRole::Summary,
+                               settings.aiSummaryModel) == ai::Readiness::Ready) {
+            EnsurePostTranscriptService();
+            PostTranscriptRequest summaryRequest = MakePostTranscriptRequest(
+                settings, speechModelDirectory_,
+                i18n::CurrentLanguage() == i18n::Language::ZhCn, snap.finalPath, true);
+            if (!summaryRequest.summaryModel.empty() &&
+                postTranscript_->Enqueue(summaryRequest)) {
+                activePostSummaryOnly_ = true;
+                postTranscriptUi_ = PostTranscriptUi::Queued;
+                postTranscriptUiText_ = i18n::Text(i18n::Str::ResultSummaryQueued);
+                postTranscriptProgress_ = 0.0;
+                log::Info("UI", "MEETING_SUMMARY_QUEUED", L"",
+                          L"Queued meeting summary generation from the live transcript.",
+                          {{"recording", WideToUtf8(snap.finalPath)}});
+            }
         }
     }
     resultThumb_.clear();
@@ -3805,10 +3954,12 @@ void MainWindow::FinishRecording(const StatusSnapshot& snap) {
     }
     EnterResultPage(snap);
     if (postTranscriptNoModel_ && !resultHadError_) {
-        // The setting asked for subtitles but the model pack is missing; say so
-        // on the card instead of leaving the user wondering where the .srt is.
+        // The setting asked for subtitles but speech-to-text is not ready; say
+        // so on the card instead of leaving the user wondering where the .srt is.
         postTranscriptUi_ = PostTranscriptUi::Failed;
-        postTranscriptUiText_ = i18n::Text(i18n::Str::ResultSubtitlesNoModel);
+        postTranscriptUiText_ =
+            i18n::Text(postTranscriptNoStt_ ? i18n::Str::ResultSubtitlesNoStt
+                                            : i18n::Str::ResultSubtitlesNoModel);
         InvalidateAll();
     }
 }

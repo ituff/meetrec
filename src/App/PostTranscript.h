@@ -30,6 +30,16 @@ struct PostTranscriptRequest {
     std::filesystem::path outputBase;  // empty = recording path without extension
     bool chinese = true;               // UI language (no labels in this mode)
     int numThreads = 4;                // SenseVoice intra-op threads
+    // Cloud speech-to-text: a non-empty speechToTextModel replaces the local
+    // SenseVoice pack with the OpenAI-compatible /audio/transcriptions API.
+    std::string aiEndpoint;
+    std::string aiApiKey;
+    std::string speechToTextModel;
+    // Optional meeting summary written as <transcript base>.summary.md.
+    std::string summaryModel;
+    std::string summaryLanguage = "zh"; // "zh" | "en"
+    // Live transcript path: skip decoding and only summarize <base>.txt.
+    bool summaryOnly = false;
 };
 
 struct PostTranscriptResult {
@@ -43,6 +53,11 @@ struct PostTranscriptResult {
     // the VAD accepted (silent meeting). Not an error, just nothing to write.
     bool noSpeech = false;
     std::int64_t elapsedMs = 0;
+    // Meeting summary produced next to the transcript, when a summary model is
+    // configured. A summary failure never invalidates the subtitles.
+    bool summaryOnly = false;
+    std::filesystem::path summary;
+    std::wstring summaryError;
     // Technical detail for logs/toasts. Never contains recognized text.
     std::wstring error;
 };

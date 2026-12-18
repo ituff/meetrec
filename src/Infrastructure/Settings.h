@@ -82,6 +82,18 @@ struct Settings {
     std::string captionTranslationLanguage = "en";
     // Optional model-pack directory override (empty = <exe>/models/sensevoice).
     std::wstring speechModelDirectory;
+    // AI configuration (Settings > AI). Every AI feature uses an
+    // OpenAI-compatible endpoint. The API key is DPAPI-protected when saved to
+    // settings.json and is never written to logs or diagnostics.
+    std::string aiProvider = "openai";
+    std::string aiEndpoint = "https://api.openai.com/v1";
+    std::string aiApiKey;
+    std::string aiSummaryModel;      // empty = no meeting summary
+    std::string aiTranslationModel;  // empty = keep the free Bing translator
+    std::string aiSpeechToTextSource = "local"; // "local" | "cloud"
+    std::string aiSpeechToTextModel;
+    std::string aiTtsSource = "local";          // "local" | "cloud"
+    std::string aiTtsModel;
     // UI language: "system" follows the Windows display language; "zh-CN" and
     // "en-US" are explicit overrides. Unknown values fall back to "system".
     std::string uiLanguage = "system";

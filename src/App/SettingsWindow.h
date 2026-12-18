@@ -1,4 +1,4 @@
-// MeetRec - settings window (General / Audio / Recording / About).
+// MeetRec - settings window (General / Audio / Recording / Captions / AI / About).
 #pragma once
 
 #include <windows.h>
@@ -6,9 +6,12 @@
 #include <gdiplus.h>
 
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
+#include <Application/AiConfig.h>
 #include <Infrastructure/Settings.h>
 
 #include "AudioDevices.h"
@@ -20,7 +23,7 @@ class ModelDownloadWindow;
 
 class SettingsWindow {
 public:
-    enum class Page { General = 0, Audio = 1, Recording = 2, Captions = 3, About = 4 };
+    enum class Page { General = 0, Audio = 1, Recording = 2, Captions = 3, Ai = 4, About = 5 };
 
     SettingsWindow(HWND owner, std::function<void()> onChanged);
     ~SettingsWindow();
@@ -42,6 +45,26 @@ private:
     // generic download button belongs to the transcript row.
     enum class PendingModelEnable { None, Transcript, PostTranscript };
 
+    struct ModelFetchState {
+        std::mutex mutex;
+        bool done = false;
+        bool ok = false;
+        std::string endpoint;
+        std::string apiKey;
+        std::vector<std::string> models;
+        std::wstring error;
+    };
+
+    struct TtsPreviewState {
+        std::mutex mutex;
+        bool done = false;
+        bool ok = false;
+        std::wstring error;
+    };
+
+    enum class AiFetchStatus { Idle, Fetching, Ok, Failed, Stale };
+    enum class AiTtsStatus { Idle, Playing, Ok, Failed };
+
     enum class Hit {
         None,
         CloseButton,
@@ -50,6 +73,7 @@ private:
         NavAudio,
         NavRecording,
         NavCaptions,
+        NavAi,
         NavAbout,
         Browse,
         Notification,
@@ -80,6 +104,17 @@ private:
         Logs,
         AuthorSite,
         AuthorGithub,
+        AiProvider,
+        AiFetchModels,
+        AiSummaryModel,
+        AiTranslationModel,
+        AiSttLocal,
+        AiSttCloud,
+        AiSttModel,
+        AiTtsLocal,
+        AiTtsCloud,
+        AiTtsModel,
+        AiTtsPreview,
     };
 
     struct HitTarget {
@@ -93,7 +128,7 @@ private:
         Gdiplus::RectF title;
         Gdiplus::RectF minimize;
         Gdiplus::RectF close;
-        Gdiplus::RectF nav[5];
+        Gdiplus::RectF nav[6];
         Gdiplus::RectF content;
 
         Gdiplus::RectF saveLabel;
@@ -160,6 +195,35 @@ private:
         Gdiplus::RectF previewBox;
         Gdiplus::RectF previewLabel;
 
+        Gdiplus::RectF aiHint;
+        Gdiplus::RectF aiProviderLabel;
+        Gdiplus::RectF aiProviderField;
+        Gdiplus::RectF aiEndpointLabel;
+        Gdiplus::RectF aiEndpointField;
+        Gdiplus::RectF aiApiKeyLabel;
+        Gdiplus::RectF aiApiKeyField;
+        Gdiplus::RectF aiFetchButton;
+        Gdiplus::RectF aiStatus;
+        Gdiplus::RectF aiSectionModels;
+        Gdiplus::RectF aiSummaryLabel;
+        Gdiplus::RectF aiSummaryField;
+        Gdiplus::RectF aiSummaryNote;
+        Gdiplus::RectF aiTranslationLabel;
+        Gdiplus::RectF aiTranslationField;
+        Gdiplus::RectF aiTranslationNote;
+        Gdiplus::RectF aiSttLabel;
+        Gdiplus::RectF aiSttLocal;
+        Gdiplus::RectF aiSttCloud;
+        Gdiplus::RectF aiSttModel;
+        Gdiplus::RectF aiSttNote;
+        Gdiplus::RectF aiTtsLabel;
+        Gdiplus::RectF aiTtsLocal;
+        Gdiplus::RectF aiTtsCloud;
+        Gdiplus::RectF aiTtsModel;
+        Gdiplus::RectF aiTtsNote;
+        Gdiplus::RectF aiTtsPreview;
+        Gdiplus::RectF aiTtsStatus;
+
         Gdiplus::RectF aboutLogo;
         Gdiplus::RectF aboutTitle;
         Gdiplus::RectF aboutVersion;
@@ -202,6 +266,7 @@ private:
     void DrawAudio(Gdiplus::Graphics& graphics);
     void DrawRecording(Gdiplus::Graphics& graphics);
     void DrawCaptions(Gdiplus::Graphics& graphics);
+    void DrawAi(Gdiplus::Graphics& graphics);
     void DrawAbout(Gdiplus::Graphics& graphics);
     void DrawField(Gdiplus::Graphics& graphics, const Gdiplus::RectF& rect,
                    const std::wstring& text, bool hover, bool chevron = true);
@@ -221,6 +286,18 @@ private:
     void ShowCaptionColorMenu();
     void ShowCaptionPositionMenu();
     void ShowTranslationLanguageMenu();
+    void ShowAiProviderMenu();
+    void ShowModelMenu(ai::ModelRole role, const Gdiplus::RectF& field);
+    void ApplyModelChoice(ai::ModelRole role, const std::string& model);
+    void SetAiSource(bool speechToText, const std::string& source);
+    void FetchAiModels();
+    void OnModelFetchComplete();
+    void StartTtsPreview();
+    void OnTtsPreviewComplete();
+    bool EnsureAiFetchConfig();
+    bool ModelListMatchesSettings() const;
+    void RefreshLocalTtsStatus();
+    std::wstring ReadinessMessage(ai::ModelRole role, ai::Readiness readiness) const;
     void ShowModelDownload();
     void BrowseForFolder();
     void ShowDiagnostics();
@@ -228,12 +305,14 @@ private:
 
     static std::wstring DefaultOutputDirectory();
     std::wstring DeviceLabel(bool output) const;
-    void FlushPathEdit();
+    void FlushEdits();
 
     HWND hwnd_ = nullptr;
     HWND owner_ = nullptr;
     std::unique_ptr<ModelDownloadWindow> modelDownload_;
     HWND pathEdit_ = nullptr;
+    HWND endpointEdit_ = nullptr;
+    HWND apiKeyEdit_ = nullptr;
     std::function<void()> onChanged_;
     Page page_ = Page::General;
     UINT dpi_ = 96;
@@ -247,6 +326,16 @@ private:
     Layout layout_;
     bool speechModelReady_ = false;
     std::wstring speechModelDirectory_;
+    bool ttsLocalReady_ = false;
+    std::vector<std::string> modelList_;
+    std::string modelListEndpoint_;
+    std::string modelListApiKey_;
+    AiFetchStatus aiFetchStatus_ = AiFetchStatus::Idle;
+    std::wstring aiFetchDetail_;
+    std::shared_ptr<ModelFetchState> modelFetch_;
+    AiTtsStatus aiTtsStatus_ = AiTtsStatus::Idle;
+    std::wstring aiTtsDetail_;
+    std::shared_ptr<TtsPreviewState> ttsPreview_;
     PendingModelEnable pendingModelEnable_ = PendingModelEnable::None;
     std::vector<HitTarget> hits_;
     Hit hover_ = Hit::None;

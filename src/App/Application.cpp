@@ -43,6 +43,7 @@
 #include "SpeechSelfTest.h"
 #include "Version.h"
 
+#include <Application/AiConfig.h>
 #include <Application/OutputFile.h>
 
 #pragma comment(lib, "gdiplus.lib")
@@ -711,6 +712,18 @@ int Application::RunDevRecord(int seconds, const std::wstring& presetName,
             overlayTranslator = std::make_unique<CaptionTranslator>(captionFeed);
             overlayTranslator->SetTargetLanguage(
                 overlaySettings.captionTranslationLanguage);
+            CaptionTranslationBackend overlayBackend;
+            if (ai::CheckChatModel(overlaySettings, ai::ModelRole::Translation,
+                                   overlaySettings.aiTranslationModel) ==
+                ai::Readiness::Ready) {
+                const ai::EndpointConfig config =
+                    ai::EndpointConfigFromSettings(overlaySettings);
+                overlayBackend.useAi = true;
+                overlayBackend.endpoint = config.endpoint;
+                overlayBackend.apiKey = config.apiKey;
+                overlayBackend.model = overlaySettings.aiTranslationModel;
+            }
+            overlayTranslator->SetBackend(overlayBackend);
         }
     }
 
@@ -1317,6 +1330,13 @@ int wmain(int argc, wchar_t* argv[]) {
 
     if (argc >= 3 && wcscmp(argv[1], L"--translate-test") == 0) {
         const int code = RunTranslationTest(argc, argv);
+        if (coInit == S_OK || coInit == S_FALSE) CoUninitialize();
+        return code;
+    }
+
+    if (argc >= 3 && (wcscmp(argv[1], L"--ai-models-test") == 0 ||
+                      wcscmp(argv[1], L"--ai-chat-test") == 0)) {
+        const int code = RunAiSelfTest(argc, argv);
         if (coInit == S_OK || coInit == S_FALSE) CoUninitialize();
         return code;
     }

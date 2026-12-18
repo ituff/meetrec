@@ -24,6 +24,7 @@
 
 #include "AudioDevices.h"
 #include "CaptionOverlay.h"
+#include "CaptionTranslator.h"
 #include "Localization.h"
 #include "TrayIcon.h"
 #include "UiDraw.h"
@@ -378,6 +379,11 @@ private:
     // installed. The recording runs anyway; the result card says why there are
     // no subtitles instead of reporting a generation failure.
     bool postTranscriptNoModel_ = false;
+    // True when the failure above is a cloud speech-to-text configuration
+    // issue rather than a missing local model pack (changes the result text).
+    bool postTranscriptNoStt_ = false;
+    // A summary-only background job (live transcript path).
+    bool activePostSummaryOnly_ = false;
     // Startup reminder for a missing model pack: shown once per launch.
     bool modelWarningShown_ = false;
     std::unique_ptr<PostTranscriptService> postTranscript_;
@@ -394,6 +400,7 @@ private:
     int captionOffsetY_ = 0;
     bool translateCaptions_ = false;
     std::string captionTranslationLanguage_ = "en";
+    CaptionTranslationBackend translationBackend_;
     bool liveCaptionsHotkeyRegistered_ = false;
     std::wstring speechModelDirectory_;
     bool micMuteHotkeyRegistered_ = false;

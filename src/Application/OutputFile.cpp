@@ -130,9 +130,15 @@ Result<OutputFilePlan> PlanOutputFile(const std::filesystem::path& directory, IC
 
     OutputFilePlan plan;
 
-
-
-    // FR-054: never overwrite. FR-057: the partial variant must also be free.
+    // Each recording gets its own folder named after the recording, holding
+    // the video plus the subtitles/summary that are derived from its path.
+    // Subtitle and summary files are placed relative to the final video
+    // (recording.parent_path()/stem), so writing the video inside the folder
+    // makes every related artifact land there too — including the -min.mp4
+    // from offline compression, which is output next to its input.
+    //
+    // FR-054: never overwrite. Treat an existing session folder as a
+    // collision (even if empty) so no prior content can ever be reused.
 
     for (int suffix = 0;; ++suffix) {
 
@@ -148,16 +154,18 @@ Result<OutputFilePlan> PlanOutputFile(const std::filesystem::path& directory, IC
 
         }
 
-        plan.finalPath = dir / (name + L".mp4");
+        const std::filesystem::path sessionDir = dir / name;
 
-        plan.partialPath = dir / (name + L".partial.mp4");
+        plan.finalPath = sessionDir / (name + L".mp4");
 
-        if (!std::filesystem::exists(plan.finalPath, ec) &&
+        plan.partialPath = sessionDir / (name + L".partial.mp4");
 
-            !std::filesystem::exists(plan.partialPath, ec)) {
+        if (!std::filesystem::exists(sessionDir, ec)) {
 
-            break;
-
+            // Reserve the folder now so a second PlanOutputFile in the same
+            // directory cannot pick the same name before the writer creates it.
+            std::filesystem::create_directories(sessionDir, ec);
+            if (!ec && std::filesystem::is_directory(sessionDir)) break;
         }
 
         if (suffix >= 999) {

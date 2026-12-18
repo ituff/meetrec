@@ -10,7 +10,7 @@
 
 param(
     [string]$Configuration = "Release",
-    [string]$Version = "1.8.1",
+    [string]$Version = "1.8.2",
     [string]$FfmpegDir = "C:\ffmpeg\bin",
     [string]$FfmpegLicense = "",
     [string]$FfmpegSourceUrl = "https://github.com/FFmpeg/FFmpeg",

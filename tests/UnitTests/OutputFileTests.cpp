@@ -60,6 +60,24 @@ VSR_TEST(OutputFile, StampUsesLocalTimeComponents) {
     VSR_CHECK(stamp.rfind(L"Recording_", 0) == 0);
 }
 
+VSR_TEST(OutputFile, RecordingGetsItsOwnFolder) {
+    const auto dir = MakeTempDir("session-folder");
+    FixedClock clock(1'789'000'000'000);
+
+    auto plan = PlanOutputFile(dir, clock);
+    VSR_CHECK(plan.IsOk());
+    const auto& p = plan.Value();
+
+    // File stem matches the folder name, and both sit under the output dir.
+    VSR_CHECK_EQ(p.finalPath.stem(), p.finalPath.parent_path().filename());
+    VSR_CHECK_EQ(p.finalPath.parent_path().parent_path(), dir);
+    VSR_CHECK(p.finalPath.extension() == std::filesystem::path(L".mp4"));
+    // The folder is reserved up front so related artifacts can be written.
+    VSR_CHECK(std::filesystem::is_directory(p.finalPath.parent_path()));
+
+    std::filesystem::remove_all(dir);
+}
+
 VSR_TEST(OutputFile, CollisionAvoidedWithSuffix) {
     const auto dir = MakeTempDir("collision");
     FixedClock clock(1'789'000'000'000);
@@ -72,11 +90,33 @@ VSR_TEST(OutputFile, CollisionAvoidedWithSuffix) {
     VSR_CHECK(second.IsOk());
     VSR_CHECK(second.Value().finalPath != first.Value().finalPath);
     VSR_CHECK(second.Value().finalPath.stem().wstring().back() == L'1');
+    // Each recording lives in a distinct session folder.
+    VSR_CHECK(second.Value().finalPath.parent_path() !=
+              first.Value().finalPath.parent_path());
 
     // Partial paths always carry .partial.mp4 before the final name is used.
     VSR_CHECK(second.Value().partialPath.wstring().find(L".partial.mp4") !=
               std::wstring::npos);
+    // The folder is reserved, but the partial video itself is not created yet.
     VSR_CHECK(!std::filesystem::exists(second.Value().partialPath));
+
+    std::filesystem::remove_all(dir);
+}
+
+VSR_TEST(OutputFile, ExistingEmptyFolderIsACollision) {
+    const auto dir = MakeTempDir("empty-collision");
+    FixedClock clock(1'789'000'000'000);
+
+    auto first = PlanOutputFile(dir, clock);
+    VSR_CHECK(first.IsOk());
+    // Remove the video but leave the (empty) session folder behind.
+    std::filesystem::remove(first.Value().finalPath);
+
+    auto second = PlanOutputFile(dir, clock);
+    VSR_CHECK(second.IsOk());
+    VSR_CHECK(second.Value().finalPath != first.Value().finalPath);
+    VSR_CHECK(second.Value().finalPath.parent_path() !=
+              first.Value().finalPath.parent_path());
 
     std::filesystem::remove_all(dir);
 }

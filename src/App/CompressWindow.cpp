@@ -1571,6 +1571,7 @@ bool CompressWindow::SpeechModelReady() {
     if (subtitleRequest_ == nullptr) return false;
     if (task_ == TaskMode::Compress) return true;
     const PostTranscriptRequest probe = subtitleRequest_(std::filesystem::path());
+    if (!probe.speechToTextModel.empty()) return true;
     return speech::LocateSpeechModel(
                std::filesystem::path(probe.speechModelDirectory))
         .ready;

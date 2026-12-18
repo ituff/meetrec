@@ -1,5 +1,7 @@
 #include "CaptionTranslator.h"
 
+#include <Application/AiClient.h>
+#include <Application/AiConfig.h>
 #include <Infrastructure/Log.h>
 #include <Infrastructure/Strings.h>
 
@@ -33,6 +35,11 @@ void CaptionTranslator::SetTargetLanguage(const std::string& language) {
     }
     if (feed_) feed_->ClearTranslations();
     cv_.notify_all();
+}
+
+void CaptionTranslator::SetBackend(const CaptionTranslationBackend& backend) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    backend_ = backend;
 }
 
 void CaptionTranslator::Poll(bool enabled) {
@@ -93,7 +100,27 @@ void CaptionTranslator::WorkerLoop() {
             queue_.pop_front();
         }
 
-        const TranslationResult result = TranslateWithBing(job.text, job.target);
+        CaptionTranslationBackend backend;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            backend = backend_;
+        }
+        TranslationResult result;
+        if (backend.useAi && !backend.model.empty()) {
+            std::string systemPrompt;
+            std::string userPrompt;
+            ai::BuildTranslationPrompts(job.text, job.target, systemPrompt, userPrompt);
+            ai::EndpointConfig config;
+            config.endpoint = backend.endpoint;
+            config.apiKey = backend.apiKey;
+            const ai::ChatResult chat = ai::ChatCompletion(
+                config, backend.model, systemPrompt, userPrompt, 0.1, 0, 45000);
+            result.ok = chat.ok;
+            result.text = chat.text;
+            if (!chat.ok) result.error = chat.error;
+        } else {
+            result = TranslateWithBing(job.text, job.target);
+        }
 
         bool apply = false;
         {

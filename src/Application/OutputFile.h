@@ -1,10 +1,13 @@
 // Virtual Screen Recorder - output file naming (FR-053, FR-054, FR-057,
 // FR-058; T060).
 //
-// Default name: Recording_yyyyMMdd_HHmmss.mp4 (local time). Existing files
-// are never overwritten without authorization; a numbered suffix
-// (Recording_..._1.mp4) is chosen instead. Recordings are written to
-// `<name>.partial.mp4` until finalization succeeds.
+// Each recording is stored in its own folder named after the recording:
+//   <output dir>/Recording_yyyyMMdd_HHmmss/Recording_yyyyMMdd_HHmmss.mp4
+// Subtitles (.srt/.txt), meeting summary (.summary.md) and the offline
+// compressed video (-min.mp4) are derived from the video path, so they all
+// land in that same folder. Existing folders are never overwritten; a
+// numbered suffix (Recording_..._1) is chosen instead. While recording, the
+// file is `<name>.partial.mp4` inside the folder until finalization succeeds.
 #pragma once
 
 #include <filesystem>

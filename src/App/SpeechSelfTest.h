@@ -28,4 +28,9 @@ int RunTranslationTest(int argc, wchar_t* argv[]);
 // argv: --caption-translate-test "<text>" [--to <lang>]
 int RunCaptionTranslateTest(int argc, wchar_t* argv[]);
 
+// AI connectivity test against an OpenAI-compatible endpoint.
+// argv: --ai-models-test <endpoint> [--key <api-key>]
+//       --ai-chat-test <endpoint> --model <model> [--key <api-key>] [--prompt <text>]
+int RunAiSelfTest(int argc, wchar_t* argv[]);
+
 } // namespace vsr::app

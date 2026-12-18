@@ -1,6 +1,6 @@
 # MeetRec User Manual
 
-> Applies to: MeetRec 1.8.1 · Windows 10 2004+ x64 / Windows 11 x64
+> Applies to: MeetRec 1.8.2 · Windows 10 2004+ x64 / Windows 11 x64
 > A step-by-step, illustrated guide to everyday use; this manual will also be published to the
 > GitHub Wiki once the repository goes public.
 
@@ -140,8 +140,11 @@ As soon as a window is selected the level meters go live — **verify before you
   centred with black bars (letterbox/pillarbox) — it is never stretched.
 - **Save location**: defaults to a *Screen recordings* folder inside your *Videos* directory;
   click *Browse…* to change it.
-- Files are named `Recording_yyyyMMdd_HHmmss.mp4`; name collisions get a numeric suffix and
-  never overwrite older recordings.
+- Each recording gets its own folder, e.g. `Screen recordings\Recording_yyyyMMdd_HHmmss\`.
+  The video (`Recording_yyyyMMdd_HHmmss.mp4`), subtitles (`.srt`/`.txt`), meeting summary
+  (`.summary.md`) and the compressed `-min.mp4` all live in that folder instead of being
+  scattered in the save location. Name collisions get a numeric suffix and never overwrite
+  older recordings.
 
 ### Step 4: Start recording
 

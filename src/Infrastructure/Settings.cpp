@@ -1,14 +1,116 @@
 #include "Settings.h"
 
 #include <windows.h>
+#include <wincrypt.h>
 
 #include "Paths.h"
 #include "Strings.h"
 
+#include <cstdint>
 #include <fstream>
 #include <streambuf>
+#include <vector>
+
+#pragma comment(lib, "crypt32.lib")
 
 namespace vsr {
+
+namespace {
+
+std::string Base64Encode(const std::vector<std::uint8_t>& data) {
+    static const char kTable[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((data.size() + 2) / 3 * 4);
+    std::size_t i = 0;
+    while (i + 2 < data.size()) {
+        const std::uint32_t triple = (static_cast<std::uint32_t>(data[i]) << 16) |
+                                     (static_cast<std::uint32_t>(data[i + 1]) << 8) |
+                                     static_cast<std::uint32_t>(data[i + 2]);
+        out.push_back(kTable[(triple >> 18) & 0x3F]);
+        out.push_back(kTable[(triple >> 12) & 0x3F]);
+        out.push_back(kTable[(triple >> 6) & 0x3F]);
+        out.push_back(kTable[triple & 0x3F]);
+        i += 3;
+    }
+    if (i < data.size()) {
+        const std::uint32_t remaining = static_cast<std::uint32_t>(data.size() - i);
+        const std::uint32_t triple = (static_cast<std::uint32_t>(data[i]) << 16) |
+                                     (i + 1 < data.size()
+                                          ? static_cast<std::uint32_t>(data[i + 1]) << 8
+                                          : 0u);
+        out.push_back(kTable[(triple >> 18) & 0x3F]);
+        out.push_back(kTable[(triple >> 12) & 0x3F]);
+        out.push_back(remaining == 2 ? kTable[(triple >> 6) & 0x3F] : '=');
+        out.push_back('=');
+    }
+    return out;
+}
+
+int Base64Value(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+std::vector<std::uint8_t> Base64Decode(const std::string& text) {
+    std::vector<std::uint8_t> out;
+    std::uint32_t buffer = 0;
+    int bits = 0;
+    for (char c : text) {
+        if (c == '=' || c == '\r' || c == '\n' || c == ' ' || c == '\t') continue;
+        const int value = Base64Value(c);
+        if (value < 0) return {};
+        buffer = (buffer << 6) | static_cast<std::uint32_t>(value);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<std::uint8_t>((buffer >> bits) & 0xFF));
+        }
+    }
+    return out;
+}
+
+// The API key is encrypted with the current user's DPAPI key so settings.json
+// and diagnostics archives never contain a usable credential in plain text.
+std::string ProtectAiKey(const std::string& plain) {
+    if (plain.empty()) return {};
+    DATA_BLOB input = {};
+    input.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(plain.data()));
+    input.cbData = static_cast<DWORD>(plain.size());
+    DATA_BLOB output = {};
+    if (!CryptProtectData(&input, L"MeetRec AI API key", nullptr, nullptr, nullptr,
+                          CRYPTPROTECT_UI_FORBIDDEN, &output)) {
+        return plain;
+    }
+    const std::vector<std::uint8_t> bytes(output.pbData,
+                                          output.pbData + output.cbData);
+    LocalFree(output.pbData);
+    return "dpapi:" + Base64Encode(bytes);
+}
+
+std::string UnprotectAiKey(const std::string& stored) {
+    if (stored.empty()) return {};
+    if (stored.rfind("dpapi:", 0) != 0) return stored; // legacy plain value
+    const std::vector<std::uint8_t> bytes = Base64Decode(stored.substr(6));
+    if (bytes.empty()) return {};
+    DATA_BLOB input = {};
+    input.pbData = const_cast<BYTE*>(bytes.data());
+    input.cbData = static_cast<DWORD>(bytes.size());
+    DATA_BLOB output = {};
+    if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr,
+                            CRYPTPROTECT_UI_FORBIDDEN, &output)) {
+        return {};
+    }
+    std::string plain(reinterpret_cast<const char*>(output.pbData), output.cbData);
+    LocalFree(output.pbData);
+    return plain;
+}
+
+} // namespace
 
 QualityPresetName PresetNameFromString(const std::string& s) noexcept {
     if (s == "low") return QualityPresetName::Low;
@@ -210,6 +312,89 @@ Settings SettingsStore::Load(bool* usedDefaults) {
         }
     }
     {
+        const json::Value& v = root.Find("aiProvider");
+        if (v.GetType() == json::Type::String && !v.AsString().empty()) {
+            settings.aiProvider = v.AsString();
+        } else if (!v.IsNull()) {
+            anyFallback = true;
+        }
+    }
+    {
+        const json::Value& v = root.Find("aiEndpoint");
+        if (v.GetType() == json::Type::String) {
+            settings.aiEndpoint = v.AsString();
+        } else if (!v.IsNull()) {
+            anyFallback = true;
+        }
+    }
+    {
+        const json::Value& v = root.Find("aiApiKey");
+        if (v.GetType() == json::Type::String) {
+            settings.aiApiKey = UnprotectAiKey(v.AsString());
+            if (!v.AsString().empty() && settings.aiApiKey.empty()) anyFallback = true;
+        } else if (!v.IsNull()) {
+            anyFallback = true;
+        }
+    }
+    {
+        const json::Value& v = root.Find("aiSummaryModel");
+        if (v.GetType() == json::Type::String) {
+            settings.aiSummaryModel = v.AsString();
+        } else if (!v.IsNull()) {
+            anyFallback = true;
+        }
+    }
+    {
+        const json::Value& v = root.Find("aiTranslationModel");
+        if (v.GetType() == json::Type::String) {
+            settings.aiTranslationModel = v.AsString();
+        } else if (!v.IsNull()) {
+            anyFallback = true;
+        }
+    }
+    {
+        const json::Value& v = root.Find("aiSpeechToTextSource");
+        if (v.GetType() == json::Type::String) {
+            const std::string value = v.AsString();
+            if (value == "local" || value == "cloud") {
+                settings.aiSpeechToTextSource = value;
+            } else {
+                anyFallback = true;
+            }
+        } else if (!v.IsNull()) {
+            anyFallback = true;
+        }
+    }
+    {
+        const json::Value& v = root.Find("aiSpeechToTextModel");
+        if (v.GetType() == json::Type::String) {
+            settings.aiSpeechToTextModel = v.AsString();
+        } else if (!v.IsNull()) {
+            anyFallback = true;
+        }
+    }
+    {
+        const json::Value& v = root.Find("aiTtsSource");
+        if (v.GetType() == json::Type::String) {
+            const std::string value = v.AsString();
+            if (value == "local" || value == "cloud") {
+                settings.aiTtsSource = value;
+            } else {
+                anyFallback = true;
+            }
+        } else if (!v.IsNull()) {
+            anyFallback = true;
+        }
+    }
+    {
+        const json::Value& v = root.Find("aiTtsModel");
+        if (v.GetType() == json::Type::String) {
+            settings.aiTtsModel = v.AsString();
+        } else if (!v.IsNull()) {
+            anyFallback = true;
+        }
+    }
+    {
         const json::Value& v = root.Find("showPreview");
         if (v.GetType() == json::Type::Boolean) settings.showPreview = v.AsBool();
         else if (!v.IsNull()) anyFallback = true;
@@ -341,6 +526,15 @@ Settings SettingsStore::Load(bool* usedDefaults) {
                            kv.first == "translateCaptions" ||
                            kv.first == "captionTranslationLanguage" ||
                            kv.first == "speechModelDirectory" ||
+                           kv.first == "aiProvider" ||
+                           kv.first == "aiEndpoint" ||
+                           kv.first == "aiApiKey" ||
+                           kv.first == "aiSummaryModel" ||
+                           kv.first == "aiTranslationModel" ||
+                           kv.first == "aiSpeechToTextSource" ||
+                           kv.first == "aiSpeechToTextModel" ||
+                           kv.first == "aiTtsSource" ||
+                           kv.first == "aiTtsModel" ||
                            kv.first == "enableCrashDumps" ||
                            kv.first == "autoCheckUpdates" ||
                            kv.first == "lastUpdateCheckUnix" ||
@@ -392,6 +586,15 @@ bool SettingsStore::Save(const Settings& settings) {
     root.Set("captionTranslationLanguage",
              json::Value(settings.captionTranslationLanguage));
     root.Set("speechModelDirectory", json::Value(WideToUtf8(settings.speechModelDirectory)));
+    root.Set("aiProvider", json::Value(settings.aiProvider));
+    root.Set("aiEndpoint", json::Value(settings.aiEndpoint));
+    root.Set("aiApiKey", json::Value(ProtectAiKey(settings.aiApiKey)));
+    root.Set("aiSummaryModel", json::Value(settings.aiSummaryModel));
+    root.Set("aiTranslationModel", json::Value(settings.aiTranslationModel));
+    root.Set("aiSpeechToTextSource", json::Value(settings.aiSpeechToTextSource));
+    root.Set("aiSpeechToTextModel", json::Value(settings.aiSpeechToTextModel));
+    root.Set("aiTtsSource", json::Value(settings.aiTtsSource));
+    root.Set("aiTtsModel", json::Value(settings.aiTtsModel));
     root.Set("enableCrashDumps", json::Value(settings.enableCrashDumps));
     root.Set("autoCheckUpdates", json::Value(settings.autoCheckUpdates));
     root.Set("lastUpdateCheckUnix",

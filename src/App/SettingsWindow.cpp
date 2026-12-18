@@ -2,6 +2,7 @@
 
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <mmsystem.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <windowsx.h>
@@ -9,13 +10,17 @@
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "winmm.lib")
 
 #include <algorithm>
 #include <filesystem>
 #include <thread>
 #include <vector>
 
+#include <Application/AiClient.h>
+#include <Application/AiConfig.h>
 #include <Application/Diagnostics.h>
+#include <Application/LocalTts.h>
 #include <Infrastructure/Log.h>
 #include <Infrastructure/Paths.h>
 #include <Infrastructure/Strings.h>
@@ -37,7 +42,11 @@ namespace {
 
 constexpr wchar_t kSettingsClassName[] = L"VsrSettingsWindow";
 constexpr UINT WM_APP_SETTINGS_BROWSE = WM_APP + 7;
+constexpr UINT WM_APP_SETTINGS_MODELS = WM_APP + 8;
+constexpr UINT WM_APP_SETTINGS_TTS = WM_APP + 9;
 constexpr int kPathEditId = 1001;
+constexpr int kEndpointEditId = 1002;
+constexpr int kApiKeyEditId = 1003;
 constexpr int kAppIconResource = 1;
 constexpr wchar_t kAuthorSiteUrl[] = L"https://www.msone.top";
 constexpr wchar_t kAuthorGithubUrl[] = L"https://github.com/ituff";
@@ -53,6 +62,8 @@ constexpr UINT kCmdCaptionColorBase = 3070;
 constexpr UINT kCmdCaptionPositionBase = 3080;
 constexpr UINT kCmdTranslationLanguageBase = 3090;
 constexpr UINT kCmdThemeBase = 3100;
+constexpr UINT kCmdAiProviderBase = 3110;
+constexpr UINT kCmdAiModelBase = 3200;
 
 bool InRect(const RECT& rect, POINT point) {
     return point.x >= rect.left && point.x < rect.right && point.y >= rect.top &&
@@ -143,8 +154,8 @@ void SettingsWindow::CreateWindowIfNeeded() {
     GetMonitorInfoW(MonitorFromWindow(owner_, MONITOR_DEFAULTTONEAREST), &info);
     const int workWidth = info.rcWork.right - info.rcWork.left;
     const int workHeight = info.rcWork.bottom - info.rcWork.top;
-    const int width = std::min(ui::Scale(620, dpi_), workWidth - ui::Scale(32, dpi_));
-    const int height = std::min(ui::Scale(560, dpi_), workHeight - ui::Scale(32, dpi_));
+    const int width = std::min(ui::Scale(680, dpi_), workWidth - ui::Scale(32, dpi_));
+    const int height = std::min(ui::Scale(620, dpi_), workHeight - ui::Scale(32, dpi_));
     const int x = info.rcWork.left + (workWidth - width) / 2;
     const int y = info.rcWork.top + (workHeight - height) / 2;
     const std::wstring title = std::wstring(i18n::Text(i18n::Str::AppName)) + L" - " +
@@ -171,10 +182,39 @@ void SettingsWindow::CreateWindowIfNeeded() {
         SetWindowSubclass(pathEdit_, &SettingsWindow::EditSubclassProc, 1,
                           reinterpret_cast<DWORD_PTR>(this));
     }
+    endpointEdit_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0,
+                                    hwnd_,
+                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEndpointEditId)),
+                                    instance, nullptr);
+    if (endpointEdit_ != nullptr) {
+        SendMessageW(endpointEdit_, WM_SETFONT, reinterpret_cast<WPARAM>(editFont_), TRUE);
+        SetWindowSubclass(endpointEdit_, &SettingsWindow::EditSubclassProc, 2,
+                          reinterpret_cast<DWORD_PTR>(this));
+    }
+    apiKeyEdit_ = CreateWindowExW(0, L"EDIT", L"",
+                                  WS_CHILD | ES_AUTOHSCROLL | ES_PASSWORD, 0, 0, 0, 0, hwnd_,
+                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApiKeyEditId)),
+                                  instance, nullptr);
+    if (apiKeyEdit_ != nullptr) {
+        SendMessageW(apiKeyEdit_, WM_SETFONT, reinterpret_cast<WPARAM>(editFont_), TRUE);
+        SetWindowSubclass(apiKeyEdit_, &SettingsWindow::EditSubclassProc, 3,
+                          reinterpret_cast<DWORD_PTR>(this));
+    }
 
     RefreshAudioDevices();
     UpdateLayout();
+    // Guard the initial text fills: SetWindowTextW fires EN_CHANGE, and an
+    // unguarded FlushEdits would read the still-empty sibling edits and wipe
+    // the loaded endpoint / API key.
+    loadingEdit_ = true;
     SetWindowTextW(pathEdit_, settings_.outputDirectory.c_str());
+    if (endpointEdit_ != nullptr) {
+        SetWindowTextW(endpointEdit_, Utf8ToWide(settings_.aiEndpoint).c_str());
+    }
+    if (apiKeyEdit_ != nullptr) {
+        SetWindowTextW(apiKeyEdit_, Utf8ToWide(settings_.aiApiKey).c_str());
+    }
+    loadingEdit_ = false;
     SetWindowTextW(hwnd_, title.c_str());
 }
 
@@ -191,6 +231,12 @@ void SettingsWindow::OnDpiChanged(UINT dpi) {
     if (pathEdit_ != nullptr) {
         SendMessageW(pathEdit_, WM_SETFONT, reinterpret_cast<WPARAM>(editFont_), TRUE);
     }
+    if (endpointEdit_ != nullptr) {
+        SendMessageW(endpointEdit_, WM_SETFONT, reinterpret_cast<WPARAM>(editFont_), TRUE);
+    }
+    if (apiKeyEdit_ != nullptr) {
+        SendMessageW(apiKeyEdit_, WM_SETFONT, reinterpret_cast<WPARAM>(editFont_), TRUE);
+    }
     UpdateLayout();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -205,6 +251,11 @@ void SettingsWindow::LoadSettings() {
     std::filesystem::create_directories(settings_.outputDirectory, ec);
     i18n::SetLanguage(i18n::LanguageFromSetting(settings_.uiLanguage));
     RefreshSpeechModelStatus();
+    RefreshLocalTtsStatus();
+}
+
+void SettingsWindow::RefreshLocalTtsStatus() {
+    ttsLocalReady_ = ai::LocalTtsAvailable();
 }
 
 void SettingsWindow::RefreshSpeechModelStatus() {
@@ -217,7 +268,7 @@ void SettingsWindow::RefreshSpeechModelStatus() {
 }
 
 void SettingsWindow::SaveAndNotify() {
-    FlushPathEdit();
+    FlushEdits();
     if (!settings_.outputDirectory.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(settings_.outputDirectory, ec);
@@ -234,11 +285,23 @@ void SettingsWindow::SaveAndNotify() {
     if (onChanged_) onChanged_();
 }
 
-void SettingsWindow::FlushPathEdit() {
-    if (pathEdit_ == nullptr || loadingEdit_) return;
-    wchar_t text[1024] = {};
-    GetWindowTextW(pathEdit_, text, ARRAYSIZE(text));
-    settings_.outputDirectory = text;
+void SettingsWindow::FlushEdits() {
+    if (loadingEdit_) return;
+    if (pathEdit_ != nullptr) {
+        wchar_t text[1024] = {};
+        GetWindowTextW(pathEdit_, text, ARRAYSIZE(text));
+        settings_.outputDirectory = text;
+    }
+    if (endpointEdit_ != nullptr) {
+        wchar_t text[1024] = {};
+        GetWindowTextW(endpointEdit_, text, ARRAYSIZE(text));
+        settings_.aiEndpoint = WideToUtf8(text);
+    }
+    if (apiKeyEdit_ != nullptr) {
+        wchar_t text[1024] = {};
+        GetWindowTextW(apiKeyEdit_, text, ARRAYSIZE(text));
+        settings_.aiApiKey = WideToUtf8(text);
+    }
 }
 
 void SettingsWindow::ApplyLanguage() {
@@ -253,6 +316,12 @@ void SettingsWindow::ApplyLanguage() {
                                 : L"Segoe UI");
     if (pathEdit_ != nullptr) {
         SendMessageW(pathEdit_, WM_SETFONT, reinterpret_cast<WPARAM>(editFont_), TRUE);
+    }
+    if (endpointEdit_ != nullptr) {
+        SendMessageW(endpointEdit_, WM_SETFONT, reinterpret_cast<WPARAM>(editFont_), TRUE);
+    }
+    if (apiKeyEdit_ != nullptr) {
+        SendMessageW(apiKeyEdit_, WM_SETFONT, reinterpret_cast<WPARAM>(editFont_), TRUE);
     }
     const std::wstring title = std::wstring(i18n::Text(i18n::Str::AppName)) + L" - " +
                                i18n::Text(i18n::Str::SettingsTitle);
@@ -284,20 +353,24 @@ std::wstring SettingsWindow::DeviceLabel(bool output) const {
 }
 
 void SettingsWindow::ShowPage(Page page) {
+    FlushEdits();
     page_ = page;
     if (page == Page::Audio) RefreshAudioDevices();
-    if (pathEdit_ != nullptr) {
-        if (page == Page::General) {
-            FlushPathEdit();
-            loadingEdit_ = true;
-            SetWindowTextW(pathEdit_, settings_.outputDirectory.c_str());
-            loadingEdit_ = false;
-            ShowWindow(pathEdit_, SW_SHOW);
-        } else {
-            FlushPathEdit();
-            ShowWindow(pathEdit_, SW_HIDE);
-        }
+    if (page == Page::Ai) {
+        RefreshSpeechModelStatus();
+        RefreshLocalTtsStatus();
     }
+    loadingEdit_ = true;
+    if (pathEdit_ != nullptr) {
+        SetWindowTextW(pathEdit_, settings_.outputDirectory.c_str());
+    }
+    if (endpointEdit_ != nullptr) {
+        SetWindowTextW(endpointEdit_, Utf8ToWide(settings_.aiEndpoint).c_str());
+    }
+    if (apiKeyEdit_ != nullptr) {
+        SetWindowTextW(apiKeyEdit_, Utf8ToWide(settings_.aiApiKey).c_str());
+    }
+    loadingEdit_ = false;
     UpdateLayout();
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -316,7 +389,7 @@ void SettingsWindow::UpdateLayout() {
     layout.title = Gdiplus::RectF(S(46), S(6), width - S(140), S(32));
     layout.close = Gdiplus::RectF(width - S(44), 0, S(44), S(44));
     layout.minimize = Gdiplus::RectF(width - S(88), 0, S(44), S(44));
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
         layout.nav[i] = Gdiplus::RectF(S(12), S(60) + S(46) * static_cast<float>(i),
                                        S(128), S(40));
     }
@@ -455,6 +528,65 @@ void SettingsWindow::UpdateLayout() {
             Gdiplus::RectF(contentX, contentTop + S(226), S(18), S(18));
         layout.previewLabel =
             Gdiplus::RectF(contentX + S(30), contentTop + S(224), contentWidth, S(22));
+    } else if (page_ == Page::Ai) {
+        const float labelWidth = S(108);
+        const float fieldX = contentX + labelWidth;
+        const float fieldWidth = contentWidth - labelWidth;
+        layout.aiHint = Gdiplus::RectF(contentX, contentTop, contentWidth, S(32));
+        layout.aiProviderLabel =
+            Gdiplus::RectF(contentX, contentTop + S(38), labelWidth, S(30));
+        layout.aiProviderField =
+            Gdiplus::RectF(fieldX, contentTop + S(38), fieldWidth, S(30));
+        layout.aiEndpointLabel =
+            Gdiplus::RectF(contentX, contentTop + S(72), labelWidth, S(30));
+        layout.aiEndpointField =
+            Gdiplus::RectF(fieldX, contentTop + S(72), fieldWidth, S(30));
+        layout.aiApiKeyLabel =
+            Gdiplus::RectF(contentX, contentTop + S(106), labelWidth, S(30));
+        layout.aiApiKeyField =
+            Gdiplus::RectF(fieldX, contentTop + S(106), fieldWidth - S(104), S(30));
+        layout.aiFetchButton = Gdiplus::RectF(contentX + contentWidth - S(96),
+                                              contentTop + S(106), S(96), S(30));
+        layout.aiStatus =
+            Gdiplus::RectF(fieldX, contentTop + S(140), fieldWidth, S(16));
+        layout.aiSectionModels =
+            Gdiplus::RectF(contentX, contentTop + S(162), contentWidth, S(18));
+        layout.aiSummaryLabel =
+            Gdiplus::RectF(contentX, contentTop + S(186), labelWidth, S(30));
+        layout.aiSummaryField =
+            Gdiplus::RectF(fieldX, contentTop + S(186), fieldWidth, S(30));
+        layout.aiSummaryNote =
+            Gdiplus::RectF(fieldX, contentTop + S(217), fieldWidth, S(32));
+        layout.aiTranslationLabel =
+            Gdiplus::RectF(contentX, contentTop + S(252), labelWidth, S(30));
+        layout.aiTranslationField =
+            Gdiplus::RectF(fieldX, contentTop + S(252), fieldWidth, S(30));
+        layout.aiTranslationNote =
+            Gdiplus::RectF(fieldX, contentTop + S(283), fieldWidth, S(32));
+        layout.aiSttLabel =
+            Gdiplus::RectF(contentX, contentTop + S(318), labelWidth, S(30));
+        layout.aiSttLocal =
+            Gdiplus::RectF(fieldX, contentTop + S(318), S(60), S(30));
+        layout.aiSttCloud =
+            Gdiplus::RectF(fieldX + S(62), contentTop + S(318), S(60), S(30));
+        layout.aiSttModel = Gdiplus::RectF(fieldX + S(128), contentTop + S(318),
+                                           fieldWidth - S(128), S(30));
+        layout.aiSttNote =
+            Gdiplus::RectF(fieldX, contentTop + S(349), fieldWidth, S(32));
+        layout.aiTtsLabel =
+            Gdiplus::RectF(contentX, contentTop + S(384), labelWidth, S(30));
+        layout.aiTtsLocal =
+            Gdiplus::RectF(fieldX, contentTop + S(384), S(60), S(30));
+        layout.aiTtsCloud =
+            Gdiplus::RectF(fieldX + S(62), contentTop + S(384), S(60), S(30));
+        layout.aiTtsModel = Gdiplus::RectF(fieldX + S(128), contentTop + S(384),
+                                           fieldWidth - S(128), S(30));
+        layout.aiTtsNote =
+            Gdiplus::RectF(fieldX, contentTop + S(415), fieldWidth, S(32));
+        layout.aiTtsPreview =
+            Gdiplus::RectF(fieldX, contentTop + S(452), S(88), S(28));
+        layout.aiTtsStatus = Gdiplus::RectF(fieldX + S(96), contentTop + S(452),
+                                            fieldWidth - S(96), S(28));
     } else {
         layout.aboutLogo = Gdiplus::RectF(contentX, contentTop, S(44), S(44));
         layout.aboutTitle =
@@ -493,6 +625,28 @@ void SettingsWindow::UpdateLayout() {
             ShowWindow(pathEdit_, SW_HIDE);
         }
     }
+    if (endpointEdit_ != nullptr) {
+        if (page_ == Page::Ai) {
+            MoveWindow(endpointEdit_, static_cast<int>(layout_.aiEndpointField.X) + ui::Scale(10, dpi_),
+                       static_cast<int>(layout_.aiEndpointField.Y) + ui::Scale(7, dpi_),
+                       static_cast<int>(layout_.aiEndpointField.Width) - ui::Scale(20, dpi_),
+                       ui::Scale(20, dpi_), TRUE);
+            ShowWindow(endpointEdit_, SW_SHOW);
+        } else {
+            ShowWindow(endpointEdit_, SW_HIDE);
+        }
+    }
+    if (apiKeyEdit_ != nullptr) {
+        if (page_ == Page::Ai) {
+            MoveWindow(apiKeyEdit_, static_cast<int>(layout_.aiApiKeyField.X) + ui::Scale(10, dpi_),
+                       static_cast<int>(layout_.aiApiKeyField.Y) + ui::Scale(7, dpi_),
+                       static_cast<int>(layout_.aiApiKeyField.Width) - ui::Scale(20, dpi_),
+                       ui::Scale(20, dpi_), TRUE);
+            ShowWindow(apiKeyEdit_, SW_SHOW);
+        } else {
+            ShowWindow(apiKeyEdit_, SW_HIDE);
+        }
+    }
 
     BuildHits();
 }
@@ -506,7 +660,8 @@ void SettingsWindow::BuildHits() {
     add(Hit::NavAudio, layout_.nav[1]);
     add(Hit::NavRecording, layout_.nav[2]);
     add(Hit::NavCaptions, layout_.nav[3]);
-    add(Hit::NavAbout, layout_.nav[4]);
+    add(Hit::NavAi, layout_.nav[4]);
+    add(Hit::NavAbout, layout_.nav[5]);
 
     if (page_ == Page::General) {
         add(Hit::Browse, layout_.browse);
@@ -569,6 +724,18 @@ void SettingsWindow::BuildHits() {
                            layout_.translationLabel.GetRight() - layout_.translationBox.X,
                            layout_.translationBox.Height));
         add(Hit::TranslationLanguage, layout_.translationLanguageField);
+    } else if (page_ == Page::Ai) {
+        add(Hit::AiProvider, layout_.aiProviderField);
+        add(Hit::AiFetchModels, layout_.aiFetchButton);
+        add(Hit::AiSummaryModel, layout_.aiSummaryField);
+        add(Hit::AiTranslationModel, layout_.aiTranslationField);
+        add(Hit::AiSttLocal, layout_.aiSttLocal);
+        add(Hit::AiSttCloud, layout_.aiSttCloud);
+        if (ai::IsCloudSpeechToText(settings_)) add(Hit::AiSttModel, layout_.aiSttModel);
+        add(Hit::AiTtsLocal, layout_.aiTtsLocal);
+        add(Hit::AiTtsCloud, layout_.aiTtsCloud);
+        if (ai::IsCloudTts(settings_)) add(Hit::AiTtsModel, layout_.aiTtsModel);
+        add(Hit::AiTtsPreview, layout_.aiTtsPreview);
     } else {
         add(Hit::Diagnostics, layout_.aboutDiagnostics);
         add(Hit::Logs, layout_.aboutLogs);
@@ -633,6 +800,9 @@ void SettingsWindow::Activate(Hit id) {
             break;
         case Hit::NavCaptions:
             ShowPage(Page::Captions);
+            break;
+        case Hit::NavAi:
+            ShowPage(Page::Ai);
             break;
         case Hit::NavAbout:
             ShowPage(Page::About);
@@ -748,7 +918,16 @@ void SettingsWindow::Activate(Hit id) {
                     break;
                 }
                 RefreshSpeechModelStatus();
-                if (!speechModelReady_) {
+                const ai::Readiness readiness =
+                    ai::CheckSpeechToText(settings_, speechModelReady_);
+                if (readiness != ai::Readiness::Ready) {
+                    if (ai::IsCloudSpeechToText(settings_)) {
+                        ui::dialog::Show(hwnd_,
+                                    ReadinessMessage(ai::ModelRole::SpeechToText, readiness).c_str(),
+                                    i18n::Text(i18n::Str::AiCloudConfigInvalidTitle),
+                                    MB_OK | MB_ICONWARNING);
+                        break;
+                    }
                     const int choice = ui::dialog::Show(
                         hwnd_, i18n::Text(i18n::Str::ModelDownloadPromptBody),
                         i18n::Text(i18n::Str::ModelDownloadPromptTitle),
@@ -765,6 +944,39 @@ void SettingsWindow::Activate(Hit id) {
             InvalidateRect(hwnd_, nullptr, FALSE);
             break;
         }
+        case Hit::AiProvider:
+            ShowAiProviderMenu();
+            break;
+        case Hit::AiFetchModels:
+            FetchAiModels();
+            break;
+        case Hit::AiSummaryModel:
+            ShowModelMenu(ai::ModelRole::Summary, layout_.aiSummaryField);
+            break;
+        case Hit::AiTranslationModel:
+            ShowModelMenu(ai::ModelRole::Translation, layout_.aiTranslationField);
+            break;
+        case Hit::AiSttLocal:
+            SetAiSource(true, "local");
+            break;
+        case Hit::AiSttCloud:
+            SetAiSource(true, "cloud");
+            break;
+        case Hit::AiSttModel:
+            ShowModelMenu(ai::ModelRole::SpeechToText, layout_.aiSttModel);
+            break;
+        case Hit::AiTtsLocal:
+            SetAiSource(false, "local");
+            break;
+        case Hit::AiTtsCloud:
+            SetAiSource(false, "cloud");
+            break;
+        case Hit::AiTtsModel:
+            ShowModelMenu(ai::ModelRole::TextToSpeech, layout_.aiTtsModel);
+            break;
+        case Hit::AiTtsPreview:
+            StartTtsPreview();
+            break;
         case Hit::SystemAudio:
             settings_.recordSystemAudio = !settings_.recordSystemAudio;
             SaveAndNotify();
@@ -1074,6 +1286,397 @@ void SettingsWindow::StartModelDownload() {
     ShowModelDownload();
 }
 
+std::wstring SettingsWindow::ReadinessMessage(ai::ModelRole role,
+                                              ai::Readiness readiness) const {
+    switch (readiness) {
+        case ai::Readiness::Ready:
+            if (role == ai::ModelRole::SpeechToText) return i18n::Text(i18n::Str::AiSttCloudReady);
+            if (role == ai::ModelRole::TextToSpeech) return i18n::Text(i18n::Str::AiTtsCloudReady);
+            if (role == ai::ModelRole::Summary) return i18n::Text(i18n::Str::AiSummaryReady);
+            return i18n::Text(i18n::Str::AiTranslationReady);
+        case ai::Readiness::Disabled:
+            return L"";
+        case ai::Readiness::LocalModelMissing:
+            return i18n::Text(i18n::Str::AiSttLocalMissing);
+        case ai::Readiness::LocalEngineMissing:
+            return i18n::Text(i18n::Str::AiTtsLocalMissing);
+        case ai::Readiness::CloudModelMissing:
+            if (role == ai::ModelRole::SpeechToText) {
+                return i18n::Text(i18n::Str::AiSttCloudNoModel);
+            }
+            if (role == ai::ModelRole::TextToSpeech) {
+                return i18n::Text(i18n::Str::AiTtsCloudNoModel);
+            }
+            return i18n::Text(i18n::Str::AiNotSelected);
+        case ai::Readiness::CloudModelInvalid:
+            if (role == ai::ModelRole::SpeechToText) {
+                return i18n::Text(i18n::Str::AiSttCloudInvalid);
+            }
+            if (role == ai::ModelRole::TextToSpeech) {
+                return i18n::Text(i18n::Str::AiTtsCloudInvalid);
+            }
+            return i18n::Text(i18n::Str::AiChatInvalid);
+        case ai::Readiness::CloudEndpointMissing:
+            return i18n::Text(i18n::Str::AiNeedEndpoint);
+        case ai::Readiness::CloudKeyMissing:
+            return i18n::Text(i18n::Str::AiNeedKey);
+    }
+    return L"";
+}
+
+bool SettingsWindow::ModelListMatchesSettings() const {
+    if (modelList_.empty()) return false;
+    return modelListEndpoint_ == ai::NormalizeEndpoint(settings_.aiEndpoint) &&
+           modelListApiKey_ == ai::EndpointConfigFromSettings(settings_).apiKey;
+}
+
+bool SettingsWindow::EnsureAiFetchConfig() {
+    FlushEdits();
+    const std::string endpoint = ai::NormalizeEndpoint(settings_.aiEndpoint);
+    const std::string lower = ai::ToLowerAscii(endpoint);
+    const bool http = lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0;
+    if (endpoint.empty() || !http) {
+        ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::AiNeedEndpoint),
+                         i18n::Text(i18n::Str::AiCloudConfigInvalidTitle),
+                         MB_OK | MB_ICONWARNING);
+        return false;
+    }
+    if (ai::ProviderRequiresKey(settings_.aiProvider) &&
+        ai::EndpointConfigFromSettings(settings_).apiKey.empty()) {
+        ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::AiNeedKey),
+                         i18n::Text(i18n::Str::AiCloudConfigInvalidTitle),
+                         MB_OK | MB_ICONWARNING);
+        return false;
+    }
+    return true;
+}
+
+void SettingsWindow::ShowAiProviderMenu() {
+    FlushEdits();
+    const auto& presets = ai::ProviderPresets();
+    std::vector<menu::Item> items;
+    for (size_t i = 0; i < presets.size(); ++i) {
+        items.push_back({Utf8ToWide(presets[i].displayName), L"", ui::Icon::Globe,
+                         kCmdAiProviderBase + static_cast<UINT>(i), true,
+                         settings_.aiProvider == presets[i].id, false, false});
+    }
+    POINT point = {static_cast<LONG>(layout_.aiProviderField.X),
+                   static_cast<LONG>(layout_.aiProviderField.GetBottom())};
+    ClientToScreen(hwnd_, &point);
+    const UINT command =
+        static_cast<UINT>(menu::Show(hwnd_, point, items, fonts_, false));
+    if (command < kCmdAiProviderBase) return;
+    const size_t index = command - kCmdAiProviderBase;
+    if (index >= presets.size()) return;
+    const ai::ProviderPreset& preset = presets[index];
+    if (settings_.aiProvider == preset.id) return;
+
+    // Switching providers replaces the endpoint and forgets the previous key:
+    // a key issued for one service must never be sent to another endpoint.
+    settings_.aiProvider = preset.id;
+    settings_.aiEndpoint = preset.endpoint;
+    settings_.aiApiKey.clear();
+    modelList_.clear();
+    modelListEndpoint_.clear();
+    modelListApiKey_.clear();
+    aiFetchStatus_ = AiFetchStatus::Idle;
+    aiFetchDetail_.clear();
+    loadingEdit_ = true;
+    if (endpointEdit_ != nullptr) {
+        SetWindowTextW(endpointEdit_, Utf8ToWide(settings_.aiEndpoint).c_str());
+    }
+    if (apiKeyEdit_ != nullptr) SetWindowTextW(apiKeyEdit_, L"");
+    loadingEdit_ = false;
+    SaveAndNotify();
+    UpdateLayout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void SettingsWindow::ApplyModelChoice(ai::ModelRole role, const std::string& model) {
+    if (!model.empty()) {
+        const ai::ModelValidation validation = ai::ValidateModel(role, model);
+        if (!validation.valid) {
+            i18n::Str reason = i18n::Str::AiReasonNotChat;
+            if (std::string(validation.reason) == "not-transcription") {
+                reason = i18n::Str::AiReasonNotTranscription;
+            } else if (std::string(validation.reason) == "not-tts") {
+                reason = i18n::Str::AiReasonNotTts;
+            }
+            const std::wstring body = i18n::Format(
+                i18n::Str::AiIncompatibleBody,
+                {Utf8ToWide(model), i18n::Text(reason)});
+            ui::dialog::Show(hwnd_, body.c_str(),
+                             i18n::Text(i18n::Str::AiIncompatibleTitle),
+                             MB_OK | MB_ICONWARNING);
+            return;
+        }
+    }
+    switch (role) {
+        case ai::ModelRole::Summary: settings_.aiSummaryModel = model; break;
+        case ai::ModelRole::Translation: settings_.aiTranslationModel = model; break;
+        case ai::ModelRole::SpeechToText: settings_.aiSpeechToTextModel = model; break;
+        case ai::ModelRole::TextToSpeech: settings_.aiTtsModel = model; break;
+    }
+    SaveAndNotify();
+    UpdateLayout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void SettingsWindow::ShowModelMenu(ai::ModelRole role, const Gdiplus::RectF& field) {
+    FlushEdits();
+    if (!ModelListMatchesSettings()) {
+        if (!modelList_.empty()) {
+            modelList_.clear();
+            modelListEndpoint_.clear();
+            modelListApiKey_.clear();
+            aiFetchStatus_ = AiFetchStatus::Stale;
+        }
+        FetchAiModels();
+        return;
+    }
+
+    std::string current;
+    switch (role) {
+        case ai::ModelRole::Summary: current = settings_.aiSummaryModel; break;
+        case ai::ModelRole::Translation: current = settings_.aiTranslationModel; break;
+        case ai::ModelRole::SpeechToText: current = settings_.aiSpeechToTextModel; break;
+        case ai::ModelRole::TextToSpeech: current = settings_.aiTtsModel; break;
+    }
+    std::vector<std::string> choices = ai::FilterModelsForRole(role, modelList_);
+    if (!current.empty() &&
+        std::find(choices.begin(), choices.end(), current) == choices.end()) {
+        choices.insert(choices.begin(), current);
+    }
+    const bool clearOption =
+        role == ai::ModelRole::Summary || role == ai::ModelRole::Translation;
+
+    std::vector<menu::Item> items;
+    if (clearOption) {
+        const std::wstring clearLabel =
+            i18n::Text(role == ai::ModelRole::Summary ? i18n::Str::AiSummaryNone
+                                                      : i18n::Str::AiTranslationBing);
+        items.push_back({clearLabel, L"", ui::Icon::None, kCmdAiModelBase, true,
+                         current.empty(), false, false});
+        if (!choices.empty()) {
+            items.push_back({L"", L"", ui::Icon::None, 0, false, false, false, true});
+        }
+    }
+    if (choices.empty()) {
+        items.push_back({i18n::Text(i18n::Str::AiNoCompatibleModels), L"", ui::Icon::None,
+                         0, false, false, false, false});
+    } else {
+        for (size_t i = 0; i < choices.size(); ++i) {
+            const bool valid = ai::ValidateModel(role, choices[i]).valid;
+            std::wstring right;
+            if (!valid) right = i18n::Text(i18n::Str::AiIncompatibleTitle);
+            items.push_back({Utf8ToWide(choices[i]), right, ui::Icon::None,
+                             kCmdAiModelBase + 1 + static_cast<UINT>(i), true,
+                             choices[i] == current, false, false});
+        }
+    }
+    POINT point = {static_cast<LONG>(field.X), static_cast<LONG>(field.GetBottom())};
+    ClientToScreen(hwnd_, &point);
+    const UINT command =
+        static_cast<UINT>(menu::Show(hwnd_, point, items, fonts_, false));
+    if (command == 0) return;
+    if (clearOption && command == kCmdAiModelBase) {
+        ApplyModelChoice(role, "");
+        return;
+    }
+    if (command <= kCmdAiModelBase) return;
+    const UINT index = command - kCmdAiModelBase - 1;
+    if (index < choices.size()) ApplyModelChoice(role, choices[index]);
+}
+
+void SettingsWindow::SetAiSource(bool speechToText, const std::string& source) {
+    const std::string current =
+        speechToText ? settings_.aiSpeechToTextSource : settings_.aiTtsSource;
+    if (current == source) return;
+    if (source == "local") {
+        if (speechToText) {
+            RefreshSpeechModelStatus();
+            if (!speechModelReady_) {
+                ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::AiSttLocalMissing),
+                                 i18n::Text(i18n::Str::AiSttLocalMissingTitle),
+                                 MB_OK | MB_ICONWARNING);
+                return;
+            }
+        } else {
+            RefreshLocalTtsStatus();
+            if (!ttsLocalReady_) {
+                ui::dialog::Show(hwnd_, i18n::Text(i18n::Str::AiTtsLocalMissing),
+                                 i18n::Text(i18n::Str::AiTtsLocalMissingTitle),
+                                 MB_OK | MB_ICONWARNING);
+                return;
+            }
+        }
+    }
+    if (speechToText) settings_.aiSpeechToTextSource = source;
+    else settings_.aiTtsSource = source;
+    SaveAndNotify();
+    UpdateLayout();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void SettingsWindow::FetchAiModels() {
+    if (modelFetch_ != nullptr) return;
+    if (!EnsureAiFetchConfig()) return;
+    SaveAndNotify();
+    const std::string endpoint = ai::NormalizeEndpoint(settings_.aiEndpoint);
+    const std::string apiKey = ai::EndpointConfigFromSettings(settings_).apiKey;
+    auto state = std::make_shared<ModelFetchState>();
+    state->endpoint = endpoint;
+    state->apiKey = apiKey;
+    modelFetch_ = state;
+    aiFetchStatus_ = AiFetchStatus::Fetching;
+    aiFetchDetail_.clear();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+
+    const HWND hwnd = hwnd_;
+    std::thread([state, endpoint, apiKey, hwnd] {
+        ai::EndpointConfig config;
+        config.endpoint = endpoint;
+        config.apiKey = apiKey;
+        const ai::ModelListResult result = ai::ListModels(config);
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->ok = result.ok;
+            state->models = result.models;
+            state->error = result.error;
+            state->done = true;
+        }
+        if (hwnd != nullptr) {
+            PostMessageW(hwnd, WM_APP_SETTINGS_MODELS, 0, 0);
+        }
+    }).detach();
+}
+
+void SettingsWindow::OnModelFetchComplete() {
+    if (modelFetch_ == nullptr) return;
+    ModelFetchState* state = modelFetch_.get();
+    std::vector<std::string> models;
+    std::wstring error;
+    bool ok = false;
+    std::string endpoint;
+    std::string apiKey;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->done) return;
+        ok = state->ok;
+        models = std::move(state->models);
+        error = std::move(state->error);
+        endpoint = state->endpoint;
+        apiKey = state->apiKey;
+    }
+    modelFetch_.reset();
+    FlushEdits();
+    if (ai::NormalizeEndpoint(settings_.aiEndpoint) != endpoint ||
+        ai::EndpointConfigFromSettings(settings_).apiKey != apiKey) {
+        modelList_.clear();
+        modelListEndpoint_.clear();
+        modelListApiKey_.clear();
+        aiFetchStatus_ = AiFetchStatus::Stale;
+        aiFetchDetail_.clear();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (!ok) {
+        modelList_.clear();
+        modelListEndpoint_.clear();
+        modelListApiKey_.clear();
+        aiFetchStatus_ = AiFetchStatus::Failed;
+        aiFetchDetail_ = error;
+    } else {
+        modelList_ = std::move(models);
+        modelListEndpoint_ = endpoint;
+        modelListApiKey_ = apiKey;
+        aiFetchStatus_ = AiFetchStatus::Ok;
+        if (modelList_.empty()) {
+            aiFetchDetail_ = i18n::Text(i18n::Str::AiModelsEmpty);
+        } else {
+            aiFetchDetail_ = i18n::Format(
+                i18n::Str::AiModelsFetched,
+                {std::to_wstring(modelList_.size())});
+        }
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void SettingsWindow::StartTtsPreview() {
+    if (ttsPreview_ != nullptr) return;
+    FlushEdits();
+    RefreshLocalTtsStatus();
+    const ai::Readiness readiness = ai::CheckTextToSpeech(settings_, ttsLocalReady_);
+    if (readiness != ai::Readiness::Ready) {
+        const bool localMissing = readiness == ai::Readiness::LocalEngineMissing;
+        ui::dialog::Show(
+            hwnd_, ReadinessMessage(ai::ModelRole::TextToSpeech, readiness).c_str(),
+            i18n::Text(localMissing ? i18n::Str::AiTtsLocalMissingTitle
+                                    : i18n::Str::AiCloudConfigInvalidTitle),
+            MB_OK | MB_ICONWARNING);
+        return;
+    }
+    auto state = std::make_shared<TtsPreviewState>();
+    ttsPreview_ = state;
+    aiTtsStatus_ = AiTtsStatus::Playing;
+    aiTtsDetail_.clear();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+
+    const std::string source = settings_.aiTtsSource;
+    const std::string model = settings_.aiTtsModel;
+    const ai::EndpointConfig config = ai::EndpointConfigFromSettings(settings_);
+    const std::wstring sample = i18n::Text(i18n::Str::AiTtsSample);
+    const HWND hwnd = hwnd_;
+    std::thread([state, source, model, config, sample, hwnd] {
+        bool ok = false;
+        std::wstring error;
+        if (source == "local") {
+            ok = ai::SpeakLocalTts(sample, &error);
+        } else {
+            const ai::SpeechResult speech = ai::SynthesizeSpeech(config, model, sample);
+            if (!speech.ok) {
+                error = speech.error;
+            } else if (PlaySoundW(reinterpret_cast<LPCWSTR>(speech.audio.data()), nullptr,
+                                  SND_MEMORY | SND_SYNC | SND_NODEFAULT)) {
+                ok = true;
+            } else {
+                error = L"PlaySound failed; the returned audio is not a playable WAV.";
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->ok = ok;
+            state->error = std::move(error);
+            state->done = true;
+        }
+        if (hwnd != nullptr) {
+            PostMessageW(hwnd, WM_APP_SETTINGS_TTS, 0, 0);
+        }
+    }).detach();
+}
+
+void SettingsWindow::OnTtsPreviewComplete() {
+    if (ttsPreview_ == nullptr) return;
+    TtsPreviewState* state = ttsPreview_.get();
+    bool ok = false;
+    std::wstring error;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->done) return;
+        ok = state->ok;
+        error = std::move(state->error);
+    }
+    ttsPreview_.reset();
+    if (ok) {
+        aiTtsStatus_ = AiTtsStatus::Ok;
+        aiTtsDetail_.clear();
+    } else {
+        aiTtsStatus_ = AiTtsStatus::Failed;
+        aiTtsDetail_ = error;
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void SettingsWindow::ShowTranslationLanguageMenu() {
     const struct {
         const char* code;
@@ -1373,11 +1976,18 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_COMMAND: {
             const int id = LOWORD(wp);
             const int code = HIWORD(wp);
-            if (id == kPathEditId && code == EN_CHANGE && !loadingEdit_) {
-                FlushPathEdit();
+            const bool isEdit = id == kPathEditId || id == kEndpointEditId ||
+                                id == kApiKeyEditId;
+            if (isEdit && code == EN_CHANGE && !loadingEdit_) {
+                FlushEdits();
+                if (id != kPathEditId && !modelList_.empty() &&
+                    !ModelListMatchesSettings()) {
+                    aiFetchStatus_ = AiFetchStatus::Stale;
+                    InvalidateRect(hwnd_, nullptr, FALSE);
+                }
                 return 0;
             }
-            if (id == kPathEditId && code == EN_KILLFOCUS) {
+            if (isEdit && code == EN_KILLFOCUS) {
                 SaveAndNotify();
                 return 0;
             }
@@ -1424,6 +2034,12 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_APP_SETTINGS_MODELS:
+            OnModelFetchComplete();
+            return 0;
+        case WM_APP_SETTINGS_TTS:
+            OnTtsPreviewComplete();
+            return 0;
         case WM_CLOSE:
             SaveAndNotify();
             DestroyWindow(hwnd);
@@ -1431,6 +2047,8 @@ LRESULT SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DESTROY:
             hwnd_ = nullptr;
             pathEdit_ = nullptr;
+            endpointEdit_ = nullptr;
+            apiKeyEdit_ = nullptr;
             EnableWindow(owner_, TRUE);
             if (owner_ != nullptr && IsWindow(owner_)) SetForegroundWindow(owner_);
             if (onChanged_) onChanged_();
@@ -1486,6 +2104,7 @@ void SettingsWindow::Draw(Gdiplus::Graphics& graphics, int width, int height) {
     else if (page_ == Page::Audio) DrawAudio(graphics);
     else if (page_ == Page::Recording) DrawRecording(graphics);
     else if (page_ == Page::Captions) DrawCaptions(graphics);
+    else if (page_ == Page::Ai) DrawAi(graphics);
     else DrawAbout(graphics);
 
     if (keyboardFocus_ && focus_ != Hit::None) {
@@ -1549,8 +2168,9 @@ void SettingsWindow::DrawNav(Gdiplus::Graphics& graphics) {
          Hit::NavRecording},
         {i18n::Text(i18n::Str::NavCaptions), ui::Icon::File, Page::Captions,
          Hit::NavCaptions},
+        {i18n::Text(i18n::Str::NavAi), ui::Icon::Globe, Page::Ai, Hit::NavAi},
         {i18n::Text(i18n::Str::NavAbout), ui::Icon::Info, Page::About, Hit::NavAbout}};
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
         const Gdiplus::RectF rect = layout_.nav[i];
         const bool selected = page_ == items[i].page;
         if (selected) {
@@ -1756,13 +2376,18 @@ void SettingsWindow::DrawCaptions(Gdiplus::Graphics& graphics) {
     DrawCheckRow(graphics, layout_.postTranscriptBox, layout_.postTranscriptLabel,
                  i18n::Text(i18n::Str::SettingsPostTranscript),
                  settings_.generateTranscriptAfterRecording, Hit::PostTranscript);
-    // The option is on by default, so a machine without the model pack needs to
-    // see why no subtitles will appear instead of a silently inert checkbox.
+    // The option is on by default, so a machine without a working speech-to-text
+    // backend needs to see why no subtitles will appear instead of a silently
+    // inert checkbox.
+    const ai::Readiness sttReadiness = ai::CheckSpeechToText(settings_, speechModelReady_);
     const bool postModelMissing =
-        settings_.generateTranscriptAfterRecording && !speechModelReady_;
-    ui::DrawText(graphics, fonts_,
-                 i18n::Text(postModelMissing ? i18n::Str::SettingsPostTranscriptNoModel
-                                             : i18n::Str::SettingsPostTranscriptNote),
+        settings_.generateTranscriptAfterRecording && sttReadiness != ai::Readiness::Ready;
+    const i18n::Str postNote =
+        !postModelMissing ? i18n::Str::SettingsPostTranscriptNote
+                          : (ai::IsCloudSpeechToText(settings_)
+                                 ? i18n::Str::SettingsPostTranscriptNoStt
+                                 : i18n::Str::SettingsPostTranscriptNoModel);
+    ui::DrawText(graphics, fonts_, i18n::Text(postNote),
                  layout_.postTranscriptNote, ui::FontRole::Small,
                  postModelMissing ? ui::colors::WarningText()
                                   : ui::colors::TextSecondary(),
@@ -1839,6 +2464,233 @@ void SettingsWindow::DrawCaptions(Gdiplus::Graphics& graphics) {
                         i18n::Text(i18n::Str::SettingsTranslationNote),
                         layout_.translationNote, ui::FontRole::Small,
                         ui::colors::TextSecondary(), ui::Align::Near);
+}
+
+void SettingsWindow::DrawAi(Gdiplus::Graphics& graphics) {
+    const auto S = [&](float value) { return ui::ScaleF(value, dpi_); };
+    ui::DrawTextWrapped(graphics, fonts_, i18n::Text(i18n::Str::SettingsAiHint),
+                        layout_.aiHint, ui::FontRole::Small,
+                        ui::colors::TextSecondary(), ui::Align::Near);
+
+    ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::AiProviderLabel),
+                 layout_.aiProviderLabel, ui::FontRole::Small,
+                 ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center, false);
+    const ai::ProviderPreset* preset = ai::FindProvider(settings_.aiProvider);
+    const std::wstring providerLabel =
+        preset != nullptr ? Utf8ToWide(preset->displayName)
+                          : Utf8ToWide(settings_.aiProvider);
+    DrawField(graphics, layout_.aiProviderField, providerLabel, hover_ == Hit::AiProvider);
+
+    ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::AiEndpointLabel),
+                 layout_.aiEndpointLabel, ui::FontRole::Small,
+                 ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center, false);
+    ui::FillRoundRectWithBorder(graphics, layout_.aiEndpointField, S(6),
+                                ui::colors::Surface(), ui::colors::Border());
+
+    ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::AiApiKeyLabel),
+                 layout_.aiApiKeyLabel, ui::FontRole::Small,
+                 ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center, false);
+    ui::FillRoundRectWithBorder(graphics, layout_.aiApiKeyField, S(6),
+                                ui::colors::Surface(), ui::colors::Border());
+    ui::DrawButton(graphics, fonts_, layout_.aiFetchButton,
+                   i18n::Text(i18n::Str::AiFetchModels), ui::ButtonStyle::Secondary,
+                   hover_ == Hit::AiFetchModels, pressed_ == Hit::AiFetchModels,
+                   modelFetch_ == nullptr, ui::Icon::Refresh);
+
+    std::wstring statusText;
+    Gdiplus::Color statusColor = ui::colors::TextSecondary();
+    switch (aiFetchStatus_) {
+        case AiFetchStatus::Idle:
+            break;
+        case AiFetchStatus::Fetching:
+            statusText = i18n::Text(i18n::Str::AiFetchingModels);
+            break;
+        case AiFetchStatus::Ok:
+            statusText = aiFetchDetail_;
+            statusColor = ui::colors::Success();
+            break;
+        case AiFetchStatus::Failed:
+            statusText = i18n::Format(i18n::Str::AiModelsFetchFailed, {aiFetchDetail_});
+            statusColor = ui::colors::DangerText();
+            break;
+        case AiFetchStatus::Stale:
+            statusText = i18n::Text(i18n::Str::AiModelsStale);
+            statusColor = ui::colors::WarningText();
+            break;
+    }
+    if (!statusText.empty()) {
+        ui::DrawText(graphics, fonts_, statusText, layout_.aiStatus, ui::FontRole::Small,
+                     statusColor, ui::Align::Near, ui::VAlign::Center, true);
+    }
+
+    ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::AiSectionModels),
+                 layout_.aiSectionModels, ui::FontRole::BodyStrong,
+                 ui::colors::Text(), ui::Align::Near, ui::VAlign::Center, false);
+
+    auto drawSelect = [&](const Gdiplus::RectF& rect, const std::wstring& text, Hit id,
+                          bool enabled) {
+        if (enabled) {
+            DrawField(graphics, rect, text, hover_ == id, true);
+        } else {
+            ui::FillRoundRectWithBorder(graphics, rect, S(6), ui::colors::SurfaceMuted(),
+                                        ui::colors::Border());
+            ui::DrawText(graphics, fonts_, text,
+                         Gdiplus::RectF(rect.X + S(10), rect.Y, rect.Width - S(20),
+                                        rect.Height),
+                         ui::FontRole::Small, ui::colors::TextTertiary(), ui::Align::Near,
+                         ui::VAlign::Center, true);
+        }
+    };
+    auto drawSegment = [&](const Gdiplus::RectF& rect, const std::wstring& label,
+                           bool selected, Hit id) {
+        if (selected) {
+            ui::FillRoundRectWithBorder(graphics, rect, S(6), ui::colors::PrimarySoft(),
+                                        ui::colors::Primary(), 1.0f);
+        } else {
+            ui::FillRoundRectWithBorder(
+                graphics, rect, S(6),
+                hover_ == id ? ui::colors::ControlHover() : ui::colors::Surface(),
+                ui::colors::Border());
+        }
+        ui::DrawText(graphics, fonts_, label, rect, ui::FontRole::Small,
+                     selected ? ui::colors::Primary() : ui::colors::Text(),
+                     ui::Align::Center, ui::VAlign::Center, false);
+    };
+    auto drawNote = [&](const Gdiplus::RectF& rect, const std::wstring& text,
+                        const Gdiplus::Color& color) {
+        ui::DrawTextWrapped(graphics, fonts_, text, rect, ui::FontRole::Small, color,
+                            ui::Align::Near);
+    };
+
+    // Meeting summary model.
+    ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::AiSummaryLabel),
+                 layout_.aiSummaryLabel, ui::FontRole::Small,
+                 ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center, false);
+    drawSelect(layout_.aiSummaryField,
+               settings_.aiSummaryModel.empty()
+                   ? std::wstring(i18n::Text(i18n::Str::AiSummaryNone))
+                   : Utf8ToWide(settings_.aiSummaryModel),
+               Hit::AiSummaryModel, true);
+    {
+        const ai::Readiness readiness =
+            ai::CheckChatModel(settings_, ai::ModelRole::Summary, settings_.aiSummaryModel);
+        std::wstring note = i18n::Text(i18n::Str::AiSummaryNote);
+        Gdiplus::Color color = ui::colors::TextSecondary();
+        if (readiness == ai::Readiness::Ready) {
+            note = i18n::Text(i18n::Str::AiSummaryReady);
+            color = ui::colors::Success();
+        } else if (readiness != ai::Readiness::Disabled) {
+            note = ReadinessMessage(ai::ModelRole::Summary, readiness);
+            color = ui::colors::DangerText();
+        }
+        drawNote(layout_.aiSummaryNote, note, color);
+    }
+
+    // Caption translation model (empty = free Bing).
+    ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::AiTranslationLabel),
+                 layout_.aiTranslationLabel, ui::FontRole::Small,
+                 ui::colors::TextSecondary(), ui::Align::Near, ui::VAlign::Center, false);
+    drawSelect(layout_.aiTranslationField,
+               settings_.aiTranslationModel.empty()
+                   ? std::wstring(i18n::Text(i18n::Str::AiTranslationBing))
+                   : Utf8ToWide(settings_.aiTranslationModel),
+               Hit::AiTranslationModel, true);
+    {
+        const ai::Readiness readiness = ai::CheckChatModel(
+            settings_, ai::ModelRole::Translation, settings_.aiTranslationModel);
+        std::wstring note = i18n::Text(i18n::Str::AiTranslationNote);
+        Gdiplus::Color color = ui::colors::TextSecondary();
+        if (readiness == ai::Readiness::Ready) {
+            note = i18n::Text(i18n::Str::AiTranslationReady);
+            color = ui::colors::Success();
+        } else if (readiness != ai::Readiness::Disabled) {
+            note = ReadinessMessage(ai::ModelRole::Translation, readiness);
+            color = ui::colors::DangerText();
+        }
+        drawNote(layout_.aiTranslationNote, note, color);
+    }
+
+    // Speech to text: local SenseVoice or cloud transcription model.
+    const bool sttCloud = ai::IsCloudSpeechToText(settings_);
+    ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::AiSttLabel), layout_.aiSttLabel,
+                 ui::FontRole::Small, ui::colors::TextSecondary(), ui::Align::Near,
+                 ui::VAlign::Center, false);
+    drawSegment(layout_.aiSttLocal, i18n::Text(i18n::Str::AiSourceLocal), !sttCloud,
+                Hit::AiSttLocal);
+    drawSegment(layout_.aiSttCloud, i18n::Text(i18n::Str::AiSourceCloud), sttCloud,
+                Hit::AiSttCloud);
+    drawSelect(layout_.aiSttModel,
+               sttCloud ? (settings_.aiSpeechToTextModel.empty()
+                               ? std::wstring(i18n::Text(i18n::Str::AiNotSelected))
+                               : Utf8ToWide(settings_.aiSpeechToTextModel))
+                        : std::wstring(L"SenseVoiceSmall int8"),
+               Hit::AiSttModel, sttCloud);
+    {
+        const ai::Readiness readiness = ai::CheckSpeechToText(settings_, speechModelReady_);
+        std::wstring note;
+        Gdiplus::Color color = ui::colors::TextSecondary();
+        if (readiness != ai::Readiness::Ready) {
+            note = ReadinessMessage(ai::ModelRole::SpeechToText, readiness);
+            color = ui::colors::DangerText();
+        } else if (sttCloud) {
+            note = i18n::Text(i18n::Str::AiSttCloudReady);
+            color = ui::colors::Success();
+        } else {
+            note = i18n::Text(i18n::Str::AiSttLocalReady);
+        }
+        drawNote(layout_.aiSttNote, note, color);
+    }
+
+    // Text to speech: local Windows SAPI or cloud speech model.
+    const bool ttsCloud = ai::IsCloudTts(settings_);
+    ui::DrawText(graphics, fonts_, i18n::Text(i18n::Str::AiTtsLabel), layout_.aiTtsLabel,
+                 ui::FontRole::Small, ui::colors::TextSecondary(), ui::Align::Near,
+                 ui::VAlign::Center, false);
+    drawSegment(layout_.aiTtsLocal, i18n::Text(i18n::Str::AiSourceLocal), !ttsCloud,
+                Hit::AiTtsLocal);
+    drawSegment(layout_.aiTtsCloud, i18n::Text(i18n::Str::AiSourceCloud), ttsCloud,
+                Hit::AiTtsCloud);
+    drawSelect(layout_.aiTtsModel,
+               ttsCloud ? (settings_.aiTtsModel.empty()
+                               ? std::wstring(i18n::Text(i18n::Str::AiNotSelected))
+                               : Utf8ToWide(settings_.aiTtsModel))
+                        : std::wstring(L"Windows SAPI"),
+               Hit::AiTtsModel, ttsCloud);
+    {
+        const ai::Readiness readiness = ai::CheckTextToSpeech(settings_, ttsLocalReady_);
+        std::wstring note;
+        Gdiplus::Color color = ui::colors::TextSecondary();
+        if (readiness != ai::Readiness::Ready) {
+            note = ReadinessMessage(ai::ModelRole::TextToSpeech, readiness);
+            color = ui::colors::DangerText();
+        } else if (ttsCloud) {
+            note = i18n::Text(i18n::Str::AiTtsCloudReady);
+            color = ui::colors::Success();
+        } else {
+            note = i18n::Text(i18n::Str::AiTtsLocalReady);
+        }
+        drawNote(layout_.aiTtsNote, note, color);
+    }
+
+    ui::DrawButton(graphics, fonts_, layout_.aiTtsPreview,
+                   i18n::Text(i18n::Str::AiTtsPreview), ui::ButtonStyle::Secondary,
+                   hover_ == Hit::AiTtsPreview, pressed_ == Hit::AiTtsPreview,
+                   ttsPreview_ == nullptr);
+    std::wstring ttsStatus;
+    Gdiplus::Color ttsColor = ui::colors::TextSecondary();
+    if (aiTtsStatus_ == AiTtsStatus::Playing) {
+        ttsStatus = i18n::Text(i18n::Str::AiTtsPreviewing);
+    } else if (aiTtsStatus_ == AiTtsStatus::Ok) {
+        ttsStatus = i18n::Text(i18n::Str::AiTtsPreviewOk);
+        ttsColor = ui::colors::Success();
+    } else if (aiTtsStatus_ == AiTtsStatus::Failed) {
+        ttsStatus = i18n::Format(i18n::Str::AiTtsPreviewFailed, {aiTtsDetail_});
+        ttsColor = ui::colors::DangerText();
+    }
+    if (!ttsStatus.empty()) {
+        ui::DrawText(graphics, fonts_, ttsStatus, layout_.aiTtsStatus, ui::FontRole::Small,
+                     ttsColor, ui::Align::Near, ui::VAlign::Center, true);
+    }
 }
 
 void SettingsWindow::DrawAbout(Gdiplus::Graphics& graphics) {
