@@ -38,6 +38,13 @@ struct PostTranscriptRequest {
     // Optional meeting summary written as <transcript base>.summary.md.
     std::string summaryModel;
     std::string summaryLanguage = "zh"; // "zh" | "en"
+    // Chat model options for the summary: context window in tokens (a
+    // transcript that fits is summarized in one request, otherwise it is
+    // split into map-reduce chunks) and whether thinking is allowed. Thinking
+    // is off by default: reasoning tokens count against the output budget and
+    // can leave the visible answer empty.
+    int contextWindow = 128000;
+    bool allowThinking = false;
     // Live transcript path: skip decoding and only summarize <base>.txt.
     bool summaryOnly = false;
 };

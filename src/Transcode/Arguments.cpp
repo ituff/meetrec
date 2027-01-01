@@ -72,8 +72,12 @@ std::wstring BuildTranscodeArguments(const std::wstring& input,
     }
 
     command += L"-g " + std::to_wstring(GopFrames(options, sourceFrameRate)) + L" ";
+    // The default twoloop AAC coder can spin forever on certain 16 kHz mono
+    // speech samples (ffmpeg 9.1): the encoder never emits a packet and the
+    // job hangs with no progress. The fast coder handles those inputs and is
+    // audibly equivalent at speech bitrates.
     command += L"-c:a aac -b:a " + std::to_wstring(options.audioBitrateBps) + L" -ac " +
-               std::to_wstring(options.audioChannels) + L" ";
+               std::to_wstring(options.audioChannels) + L" -aac_coder fast ";
     command += L"-movflags +faststart -max_muxing_queue_size 1024 ";
     command += L"-f mp4 ";
 

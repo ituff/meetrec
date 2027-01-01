@@ -237,7 +237,9 @@ Result<DWORD> RunChildStream(const std::wstring& executable, const std::wstring&
     for (;;) {
         const DWORD waited = WaitForSingleObject(child.process.hProcess, kPollMs);
         if (waited == WAIT_OBJECT_0) break;
-        const bool cancelled = options.cancel != nullptr && options.cancel->load();
+        const bool cancelled = (options.cancel != nullptr && options.cancel->load()) ||
+                               (options.stallCancel != nullptr &&
+                                options.stallCancel->load());
         const bool expired =
             options.timeoutMs != 0 && GetTickCount64() - start >= options.timeoutMs;
         if (cancelled || expired) {

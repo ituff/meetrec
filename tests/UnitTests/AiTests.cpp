@@ -6,11 +6,25 @@
 #include <Application/AiConfig.h>
 #include <Infrastructure/Settings.h>
 
+#include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
 using namespace vsr;
 using namespace vsr::ai;
+
+namespace {
+
+std::vector<char> MakePcm16(const std::vector<std::int16_t>& samples) {
+    std::vector<char> bytes(samples.size() * sizeof(std::int16_t));
+    if (!samples.empty()) {
+        std::memcpy(bytes.data(), samples.data(), bytes.size());
+    }
+    return bytes;
+}
+
+} // namespace
 
 VSR_TEST(AiConfig, ProviderPresetsCoverMainstream) {
     const std::vector<ProviderPreset>& presets = ProviderPresets();
@@ -226,6 +240,42 @@ VSR_TEST(AiClient, BuildsWavHeaderAndMultipart) {
     VSR_CHECK(multipart.find("--BOUNDARY--") != std::string::npos);
 }
 
+VSR_TEST(AiClient, DetectsSilentAndSpeechChunks) {
+    // Digital silence is both "not speech" and a silent chunk.
+    const std::vector<char> zeros = MakePcm16(std::vector<std::int16_t>(16000, 0));
+    VSR_CHECK(IsSilentPcm16(zeros.data(), zeros.size()));
+    VSR_CHECK(!IsSpeechWindowPcm16(zeros.data(), zeros.size()));
+
+    // One second of speech-level audio.
+    std::vector<std::int16_t> speech(16000);
+    for (std::size_t i = 0; i < speech.size(); ++i) {
+        speech[i] = (i % 2 == 0) ? 2000 : -2000;
+    }
+    const std::vector<char> loud = MakePcm16(speech);
+    VSR_CHECK(!IsSilentPcm16(loud.data(), loud.size()));
+    VSR_CHECK(IsSpeechWindowPcm16(loud.data(), loud.size()));
+
+    // A short click in a silent second: not a speech window, yet not digital
+    // silence at chunk level either (the chunk skip uses the stricter test).
+    std::vector<std::int16_t> click(16000, 0);
+    for (std::size_t i = 0; i < 565; ++i) click[i] = 1300;
+    const std::vector<char> clicked = MakePcm16(click);
+    VSR_CHECK(!IsSpeechWindowPcm16(clicked.data(), clicked.size()));
+    VSR_CHECK(!IsSilentPcm16(clicked.data(), clicked.size()));
+    VSR_CHECK(MeasurePcm16(nullptr, 0).rms == 0.0);
+}
+
+VSR_TEST(AiClient, SilentTailChunkCountsAsSilence) {
+    // 86.4 s of digital silence plus the same 0.18 s click seen at the end of
+    // the recording whose last chunk DashScope rejected with HTTP 400.
+    std::vector<std::int16_t> tail(static_cast<std::size_t>(86.4 * 16000), 0);
+    for (std::size_t i = 0; i < 565; ++i) tail[tail.size() - 565 + i] = 1300;
+    const std::vector<char> bytes = MakePcm16(tail);
+    const Pcm16Level level = MeasurePcm16(bytes.data(), bytes.size());
+    VSR_CHECK(level.rms < 60.0);
+    VSR_CHECK(IsSilentPcm16(bytes.data(), bytes.size()));
+}
+
 VSR_TEST(AiClient, SplitsPlainTextIntoCues) {
     const std::vector<std::wstring> zh = SplitPlainTextIntoCues(
         L"第一句话。第二句话！第三句话？", true);
@@ -244,6 +294,48 @@ VSR_TEST(AiConfig, TranslationPromptNamesTargetLanguage) {
     VSR_CHECK(systemPrompt.find("Simplified Chinese") != std::string::npos);
     VSR_CHECK_EQ(userPrompt, std::string("\xE4\xBD\xA0\xE5\xA5\xBD"));
     VSR_CHECK_EQ(std::string(LanguageNameForCode("ja")), std::string("Japanese"));
+}
+
+VSR_TEST(AiConfig, DashScopeNativeDetectionAndUrl) {
+    VSR_CHECK(IsDashScopeEndpoint("https://dashscope.aliyuncs.com/compatible-mode/v1"));
+    VSR_CHECK(IsDashScopeEndpoint("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"));
+    VSR_CHECK(IsDashScopeEndpoint("https://ws123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"));
+    VSR_CHECK(!IsDashScopeEndpoint("https://api.openai.com/v1"));
+    VSR_CHECK(!IsDashScopeEndpoint("http://127.0.0.1:8080/v1"));
+    VSR_CHECK_EQ(DashScopeNativeUrl("https://dashscope.aliyuncs.com/compatible-mode/v1"),
+                 std::string("https://dashscope.aliyuncs.com/api/v1/services/aigc/"
+                             "multimodal-generation/generation"));
+    VSR_CHECK_EQ(DashScopeNativeUrl("https://ws123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/"),
+                 std::string("https://ws123.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/"
+                             "multimodal-generation/generation"));
+}
+
+VSR_TEST(AiClient, DashScopeNativePayloadsAndParsing) {
+    const std::string tts = BuildDashScopeTtsRequestJson("qwen3-tts-flash", L"你好");
+    VSR_CHECK(tts.find("\"model\":\"qwen3-tts-flash\"") != std::string::npos);
+    VSR_CHECK(tts.find("\"voice\":\"Cherry\"") != std::string::npos);
+    VSR_CHECK(tts.find("\"language_type\":\"Chinese\"") != std::string::npos);
+    const std::string ttsEn = BuildDashScopeTtsRequestJson("qwen3-tts-flash", L"hello");
+    VSR_CHECK(ttsEn.find("\"language_type\":\"English\"") != std::string::npos);
+
+    const std::vector<char> wav = {'R', 'I', 'F', 'F', 0, 0, 0, 0};
+    const std::string asr = BuildDashScopeAsrRequestJson("qwen-audio-3.0-asr-flash", wav);
+    VSR_CHECK(asr.find("\"model\":\"qwen-audio-3.0-asr-flash\"") != std::string::npos);
+    VSR_CHECK(asr.find("data:audio/wav;base64,UklGRgAAAAA=") != std::string::npos);
+    VSR_CHECK(asr.find("\"format\":\"wav\"") != std::string::npos);
+    VSR_CHECK(asr.find("\"sample_rate\":16000") != std::string::npos);
+
+    bool ok = false;
+    const std::wstring direct = ParseDashScopeAsrText(
+        R"({"output":{"text":"你好，世界"},"usage":{"characters":5}})", &ok);
+    VSR_CHECK(ok);
+    VSR_CHECK_EQ(direct, std::wstring(L"你好，世界"));
+    const std::wstring choices = ParseDashScopeAsrText(
+        R"({"output":{"choices":[{"message":{"content":[{"text":"hello"}]}}]}})", &ok);
+    VSR_CHECK(ok);
+    VSR_CHECK_EQ(choices, std::wstring(L"hello"));
+    ParseDashScopeAsrText(R"({"code":"InvalidApiKey","message":"bad"})", &ok);
+    VSR_CHECK(!ok);
 }
 
 VSR_TEST(Settings, AiDefaults) {

@@ -33,6 +33,9 @@ Result<ChildOutput> RunChildCapture(const std::wstring& executable,
 struct StreamOptions {
     // Polled while the child runs; set to true to terminate it.
     const std::atomic<bool>* cancel = nullptr;
+    // Polled like cancel, but a trip is reported to the caller as a failure
+    // (the encoder stalled) rather than a user cancellation.
+    const std::atomic<bool>* stallCancel = nullptr;
     // Called from the stdout reader thread for every complete line.
     std::function<void(const std::string&)> onStdoutLine;
     // 0 = wait indefinitely.

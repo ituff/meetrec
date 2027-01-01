@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <deque>
 #include <fstream>
 #include <iterator>
@@ -42,17 +43,47 @@ std::wstring Shorten(std::wstring text, std::size_t maxChars) {
     return text;
 }
 
-// Deletes the decoded PCM regardless of how the job ends. The file can be
-// large (32 KB per second of audio); leaving it next to the recording would
-// surprise the user after a crash-free run.
+// Deletes the decoded PCM regardless of how the job ends. The file is large
+// (32 KB per second of audio) and lives in the per-user temp directory, not
+// next to the recording: the recordings folder is often synced to OneDrive,
+// and a leftover there would be uploaded and surprise the user. A failed
+// delete is logged instead of silently ignored.
 struct TempPcmFile {
     std::filesystem::path path;
     ~TempPcmFile() {
         if (path.empty()) return;
         std::error_code ec;
         std::filesystem::remove(path, ec);
+        if (ec) {
+            log::Warning("Speech", "POST_TRANSCRIPT_TEMP_LEFTOVER", L"",
+                         L"The temporary decoded audio could not be deleted.",
+                         {{"path", WideToUtf8(path.wstring())},
+                          {"detail", ec.message()}});
+        }
     }
 };
+
+// Stable per recording path under %TEMP%\MeetRec, so a leftover from a
+// crashed run is replaced by the next job instead of accumulating.
+std::filesystem::path TempPcmPathFor(const std::filesystem::path& recording) {
+    std::error_code ec;
+    std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
+    if (ec || dir.empty()) {
+        dir = recording.parent_path();
+    } else {
+        dir /= L"MeetRec";
+        std::filesystem::create_directories(dir, ec);
+    }
+    std::uint64_t hash = 1469598103934665603ull;
+    for (const wchar_t ch : recording.wstring()) {
+        hash ^= static_cast<std::uint64_t>(ch);
+        hash *= 1099511628211ull;
+    }
+    wchar_t name[48] = {};
+    std::swprintf(name, sizeof(name) / sizeof(name[0]), L"asr-%016llX.pcm",
+                  static_cast<unsigned long long>(hash));
+    return dir / name;
+}
 
 std::int64_t ElapsedMs(std::chrono::steady_clock::time_point started) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -61,8 +92,21 @@ std::int64_t ElapsedMs(std::chrono::steady_clock::time_point started) {
 }
 
 constexpr std::uint32_t kCloudSampleRate = 16000;
-constexpr std::size_t kCloudChunkSeconds = 600;
-constexpr std::size_t kSummaryChunkBytes = 12000;
+// DashScope's qwen-audio-asr-flash caps a single request at 5 minutes, so a
+// 4-minute chunk keeps every provider under its per-file / per-request limit
+// (OpenAI's 25 MB cap is ~13 minutes at 16 kHz mono s16le).
+constexpr std::size_t kCloudChunkSeconds = 240;
+// Audio kept after the last speech-like second when trimming the silent tail,
+// so the final word is never clipped.
+constexpr std::uint64_t kCloudTailPadSeconds = 3;
+// A chunk that fails to transcribe and is quieter than this (about -44 dBFS)
+// is treated as "no speech in this chunk" instead of a hard failure.
+constexpr double kCloudQuietChunkRms = 200.0;
+// Output budgets for the summary calls. The old 900-token chunk budget was
+// sized for non-reasoning models; 2048/4096 leave room for long bullet lists
+// and for a thinking model's reasoning when the user enables it.
+constexpr int kSummaryPartMaxTokens = 2048;
+constexpr int kSummaryFinalMaxTokens = 4096;
 
 bool PathExists(const std::filesystem::path& path) {
     std::error_code ec;
@@ -119,32 +163,6 @@ bool WriteSummaryFile(const std::filesystem::path& path, const std::string& utf8
     return true;
 }
 
-std::vector<std::string> SplitTranscriptChunks(const std::string& transcript) {
-    std::vector<std::string> chunks;
-    std::size_t pos = 0;
-    while (pos < transcript.size()) {
-        const std::size_t remaining = transcript.size() - pos;
-        if (remaining <= kSummaryChunkBytes) {
-            chunks.push_back(transcript.substr(pos));
-            break;
-        }
-        std::size_t end = pos + kSummaryChunkBytes;
-        const std::size_t newline = transcript.rfind('\n', end);
-        if (newline != std::string::npos && newline > pos + kSummaryChunkBytes / 2) {
-            end = newline + 1;
-        } else {
-            while (end > pos &&
-                   (static_cast<unsigned char>(transcript[end]) & 0xC0) == 0x80) {
-                --end;
-            }
-            if (end == pos) end = pos + kSummaryChunkBytes;
-        }
-        chunks.push_back(transcript.substr(pos, end - pos));
-        pos = end;
-    }
-    return chunks;
-}
-
 std::filesystem::path GenerateMeetingSummary(const PostTranscriptRequest& request,
                                              const std::filesystem::path& txtPath,
                                              std::wstring& error) {
@@ -157,14 +175,30 @@ std::filesystem::path GenerateMeetingSummary(const PostTranscriptRequest& reques
     config.endpoint = request.aiEndpoint;
     config.apiKey = request.aiApiKey;
     const std::string language = request.summaryLanguage == "en" ? "en" : "zh";
-    const std::vector<std::string> chunks = SplitTranscriptChunks(transcript);
+    const int contextTokens = ai::NormalizeContextWindow(request.contextWindow);
+    const std::size_t inputBudget =
+        ai::SummaryInputBudgetTokens(contextTokens, kSummaryFinalMaxTokens);
+    std::vector<std::string> chunks;
+    if (ai::EstimateTokensUtf8(transcript) <= inputBudget) {
+        chunks.push_back(transcript);
+    } else {
+        chunks = ai::SplitTranscriptByTokens(transcript, inputBudget);
+    }
+    log::Info("Speech", "MEETING_SUMMARY_STARTED", L"",
+              L"Generating a meeting summary from the transcript.",
+              {{"recording", WideToUtf8(request.recording.wstring())},
+               {"model", request.summaryModel},
+               {"chunks", std::to_string(chunks.size())},
+               {"contextTokens", std::to_string(contextTokens)},
+               {"thinking", request.allowThinking ? "1" : "0"}});
     std::wstring summaryText;
     if (chunks.size() <= 1) {
         std::string systemPrompt;
         std::string userPrompt;
         ai::BuildSummaryFinalPrompts(transcript, language, systemPrompt, userPrompt);
         const ai::ChatResult chat = ai::ChatCompletion(
-            config, request.summaryModel, systemPrompt, userPrompt, 0.2, 2200, 180000);
+            config, request.summaryModel, systemPrompt, userPrompt, 0.2,
+            kSummaryFinalMaxTokens, 180000, request.allowThinking);
         if (!chat.ok) {
             error = chat.error;
             return {};
@@ -179,7 +213,8 @@ std::filesystem::path GenerateMeetingSummary(const PostTranscriptRequest& reques
                                         static_cast<int>(chunks.size()), systemPrompt,
                                         userPrompt);
             const ai::ChatResult chat = ai::ChatCompletion(
-                config, request.summaryModel, systemPrompt, userPrompt, 0.2, 900, 120000);
+                config, request.summaryModel, systemPrompt, userPrompt, 0.2,
+                kSummaryPartMaxTokens, 120000, request.allowThinking);
             if (!chat.ok) {
                 error = chat.error;
                 return {};
@@ -191,7 +226,8 @@ std::filesystem::path GenerateMeetingSummary(const PostTranscriptRequest& reques
         std::string userPrompt;
         ai::BuildSummaryFinalPrompts(notes, language, systemPrompt, userPrompt);
         const ai::ChatResult chat = ai::ChatCompletion(
-            config, request.summaryModel, systemPrompt, userPrompt, 0.2, 2400, 180000);
+            config, request.summaryModel, systemPrompt, userPrompt, 0.2,
+            kSummaryFinalMaxTokens, 180000, request.allowThinking);
         if (!chat.ok) {
             error = chat.error;
             return {};
@@ -216,10 +252,51 @@ std::filesystem::path GenerateMeetingSummary(const PostTranscriptRequest& reques
     return outPath;
 }
 
-// Decodes nothing: the caller already produced 16 kHz mono s16le PCM. Each
-// 10-minute chunk is uploaded as a WAV so long meetings stay under the
-// provider's per-file size limit. Returns false on hard failure or cancel;
-// the caller inspects result.cancelled / result.error.
+// Walks backwards in one-second windows and returns the end frame (exclusive)
+// of the last window that looks like speech, or 0 when none does. `allSilent`
+// is true only when every scanned window is digital silence, so a very quiet
+// but real recording is not mistaken for an empty one.
+std::uint64_t CloudSpeechEndFrame(const std::filesystem::path& pcmPath,
+                                  std::uint64_t totalFrames, bool& allSilent) {
+    constexpr std::uint64_t kWindowFrames = kCloudSampleRate; // one second
+    allSilent = true;
+    std::ifstream pcm(pcmPath, std::ios::binary);
+    if (!pcm.good()) {
+        allSilent = false;
+        return 0;
+    }
+    std::vector<char> window(static_cast<std::size_t>(kWindowFrames) * sizeof(std::int16_t));
+    std::uint64_t end = totalFrames;
+    while (end > 0) {
+        const std::uint64_t start = end > kWindowFrames ? end - kWindowFrames : 0;
+        const std::size_t frames = static_cast<std::size_t>(end - start);
+        pcm.seekg(static_cast<std::streamoff>(start * sizeof(std::int16_t)), std::ios::beg);
+        if (!pcm.good()) {
+            allSilent = false;
+            return 0;
+        }
+        pcm.read(window.data(), static_cast<std::streamsize>(frames * sizeof(std::int16_t)));
+        const std::size_t got = static_cast<std::size_t>(pcm.gcount()) / sizeof(std::int16_t);
+        if (got == 0) {
+            allSilent = false;
+            return 0;
+        }
+        const std::size_t bytes = got * sizeof(std::int16_t);
+        if (!ai::IsSilentPcm16(window.data(), bytes)) allSilent = false;
+        if (ai::IsSpeechWindowPcm16(window.data(), bytes)) return end;
+        end = start;
+    }
+    return 0;
+}
+
+// Decodes nothing: the caller already produced 16 kHz mono s16le PCM. The
+// silent tail is trimmed at the last speech-like second and the rest is
+// sliced into 4-minute chunks, each uploaded as a WAV so long meetings stay
+// under the provider's per-request limit. Chunks that are digital silence are
+// skipped without an upload: DashScope rejects speechless audio with HTTP 400
+// and an empty JSON body, and an all-silent meeting should end up as noSpeech
+// rather than as a hard error. Returns false on hard failure or cancel; the
+// caller inspects result.cancelled / result.error.
 bool TranscribeCloudPcm(const PostTranscriptRequest& request,
                         const std::filesystem::path& pcmPath,
                         const std::filesystem::path& base,
@@ -233,10 +310,23 @@ bool TranscribeCloudPcm(const PostTranscriptRequest& request,
         return false;
     }
     const std::uint64_t totalFrames = pcmBytes / sizeof(std::int16_t);
+    bool allSilent = false;
+    const std::uint64_t speechEnd = CloudSpeechEndFrame(pcmPath, totalFrames, allSilent);
+    if (speechEnd == 0 && allSilent) {
+        // Nothing but digital silence: no upload, and an empty result.srt
+        // makes TranscribeRecording report noSpeech.
+        return true;
+    }
+    std::uint64_t usableFrames = totalFrames;
+    if (speechEnd > 0) {
+        const std::uint64_t pad =
+            static_cast<std::uint64_t>(kCloudSampleRate) * kCloudTailPadSeconds;
+        usableFrames = std::min<std::uint64_t>(totalFrames, speechEnd + pad);
+    }
     const std::size_t chunkFrames =
         static_cast<std::size_t>(kCloudSampleRate) * kCloudChunkSeconds;
     const std::size_t chunkCount = static_cast<std::size_t>(
-        (totalFrames + chunkFrames - 1) / chunkFrames);
+        (usableFrames + chunkFrames - 1) / chunkFrames);
     std::ifstream pcm(pcmPath, std::ios::binary);
     if (!pcm.good()) {
         result.error = L"Could not read the decoded audio: " + pcmPath.wstring();
@@ -259,7 +349,7 @@ bool TranscribeCloudPcm(const PostTranscriptRequest& request,
             return false;
         }
         const std::size_t want = static_cast<std::size_t>(
-            std::min<std::uint64_t>(chunkFrames, totalFrames - framesRead));
+            std::min<std::uint64_t>(chunkFrames, usableFrames - framesRead));
         pcm.read(reinterpret_cast<char*>(buffer.data()),
                  static_cast<std::streamsize>(want * sizeof(std::int16_t)));
         const std::size_t gotFrames =
@@ -267,9 +357,27 @@ bool TranscribeCloudPcm(const PostTranscriptRequest& request,
                 ? static_cast<std::size_t>(pcm.gcount()) / sizeof(std::int16_t)
                 : 0;
         if (gotFrames == 0) break;
+        const std::size_t gotBytes = gotFrames * sizeof(std::int16_t);
+        const char* chunkData = reinterpret_cast<const char*>(buffer.data());
+        const ai::Pcm16Level level = ai::MeasurePcm16(chunkData, gotBytes);
+        const auto advance = [&]() {
+            framesRead += gotFrames;
+            if (progress) {
+                progress(static_cast<double>(framesRead) /
+                         static_cast<double>(usableFrames));
+            }
+        };
+        if (ai::IsSilentPcm16(chunkData, gotBytes)) {
+            log::Info("Speech", "POST_TRANSCRIPT_CHUNK_SKIPPED", L"",
+                      L"A silent audio chunk was not sent to the cloud recognizer.",
+                      {{"chunk", std::to_string(chunk + 1)},
+                       {"chunks", std::to_string(chunkCount)},
+                       {"reason", "silence"}});
+            advance();
+            continue;
+        }
         const std::vector<char> wav = ai::BuildWavFromPcm16Mono(
-            reinterpret_cast<const char*>(buffer.data()),
-            gotFrames * sizeof(std::int16_t), kCloudSampleRate);
+            chunkData, gotBytes, kCloudSampleRate);
         if (wav.empty()) {
             result.error = L"Could not build the audio chunk for cloud transcription.";
             return false;
@@ -277,7 +385,23 @@ bool TranscribeCloudPcm(const PostTranscriptRequest& request,
         const ai::TranscriptionResult cloud = ai::TranscribeAudio(
             config, request.speechToTextModel, wav, "audio.wav", language);
         if (!cloud.ok) {
-            result.error = L"Cloud transcription failed: " + cloud.error;
+            // DashScope answers HTTP 400 with an empty JSON body when the
+            // audio holds no speech at all. A near-silent chunk is treated as
+            // empty instead of failing the whole recording.
+            if ((cloud.status == 400 || cloud.status == 422) &&
+                level.rms < kCloudQuietChunkRms) {
+                log::Info("Speech", "POST_TRANSCRIPT_CHUNK_SKIPPED", L"",
+                          L"A speechless audio chunk was skipped after the recognizer rejected it.",
+                          {{"chunk", std::to_string(chunk + 1)},
+                           {"chunks", std::to_string(chunkCount)},
+                           {"reason", "rejected"},
+                           {"status", std::to_string(cloud.status)}});
+                advance();
+                continue;
+            }
+            result.error = L"Cloud transcription failed (chunk " +
+                           std::to_wstring(chunk + 1) + L"/" +
+                           std::to_wstring(chunkCount) + L"): " + cloud.error;
             return false;
         }
         const double chunkStart =
@@ -322,11 +446,7 @@ bool TranscribeCloudPcm(const PostTranscriptRequest& request,
                 }
             }
         }
-        framesRead += gotFrames;
-        if (progress) {
-            progress(static_cast<double>(framesRead) /
-                     static_cast<double>(totalFrames));
-        }
+        advance();
     }
     if (framesRead == 0) {
         result.error = L"The recording has no audio samples.";
@@ -423,10 +543,13 @@ PostTranscriptResult TranscribeRecording(
     }
 
     const std::filesystem::path base = BasePathFor(request);
-    const std::filesystem::path pcmPath =
-        request.recording.parent_path() /
-        (request.recording.stem().wstring() + L".meetrec-asr.tmp.pcm");
+    const std::filesystem::path pcmPath = TempPcmPathFor(request.recording);
     TempPcmFile pcmGuard{pcmPath};
+    {
+        // Replace a leftover from a crashed run before ffmpeg writes again.
+        std::error_code staleEc;
+        std::filesystem::remove(pcmPath, staleEc);
+    }
 
     log::Info("Speech", "POST_TRANSCRIPT_STARTED", L"",
               L"Generating subtitles from the finalized recording.",

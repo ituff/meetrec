@@ -178,6 +178,7 @@ VSR_TEST(Transcode, ArgumentsUseScreenRecipeAndSourceResolution) {
     VSR_CHECK(args.find(L"-g 150") != std::wstring::npos);
     VSR_CHECK(args.find(L"-vf scale=") == std::wstring::npos);
     VSR_CHECK(args.find(L"-map 0:a:0?") != std::wstring::npos);
+    VSR_CHECK(args.find(L"-aac_coder fast") != std::wstring::npos);
     VSR_CHECK(args.find(L"-progress pipe:1") != std::wstring::npos);
     VSR_CHECK(args.find(L"\"C:\\videos\\meeting.mp4\"") != std::wstring::npos);
     VSR_CHECK(args.find(L"\"C:\\videos\\meeting-min.partial.mp4\"") !=

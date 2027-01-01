@@ -131,6 +131,8 @@ PostTranscriptRequest MakePostTranscriptRequest(const Settings& settings,
         request.aiApiKey = config.apiKey;
         request.summaryModel = settings.aiSummaryModel;
         request.summaryLanguage = chinese ? "zh" : "en";
+        request.contextWindow = settings.aiContextWindow;
+        request.allowThinking = settings.aiAllowThinking;
     }
     return request;
 }

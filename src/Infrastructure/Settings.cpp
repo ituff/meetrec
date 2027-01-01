@@ -395,6 +395,27 @@ Settings SettingsStore::Load(bool* usedDefaults) {
         }
     }
     {
+        const json::Value& v = root.Find("aiContextWindow");
+        if (v.GetType() == json::Type::Number) {
+            const int tokens = static_cast<int>(v.AsInt(128000));
+            if (tokens >= 4096 && tokens <= 8000000) {
+                settings.aiContextWindow = tokens;
+            } else {
+                anyFallback = true;
+            }
+        } else if (!v.IsNull()) {
+            anyFallback = true;
+        }
+    }
+    {
+        const json::Value& v = root.Find("aiAllowThinking");
+        if (v.GetType() == json::Type::Boolean) {
+            settings.aiAllowThinking = v.AsBool();
+        } else if (!v.IsNull()) {
+            anyFallback = true;
+        }
+    }
+    {
         const json::Value& v = root.Find("showPreview");
         if (v.GetType() == json::Type::Boolean) settings.showPreview = v.AsBool();
         else if (!v.IsNull()) anyFallback = true;
@@ -535,6 +556,8 @@ Settings SettingsStore::Load(bool* usedDefaults) {
                            kv.first == "aiSpeechToTextModel" ||
                            kv.first == "aiTtsSource" ||
                            kv.first == "aiTtsModel" ||
+                           kv.first == "aiContextWindow" ||
+                           kv.first == "aiAllowThinking" ||
                            kv.first == "enableCrashDumps" ||
                            kv.first == "autoCheckUpdates" ||
                            kv.first == "lastUpdateCheckUnix" ||
@@ -595,6 +618,8 @@ bool SettingsStore::Save(const Settings& settings) {
     root.Set("aiSpeechToTextModel", json::Value(settings.aiSpeechToTextModel));
     root.Set("aiTtsSource", json::Value(settings.aiTtsSource));
     root.Set("aiTtsModel", json::Value(settings.aiTtsModel));
+    root.Set("aiContextWindow", json::Value(settings.aiContextWindow));
+    root.Set("aiAllowThinking", json::Value(settings.aiAllowThinking));
     root.Set("enableCrashDumps", json::Value(settings.enableCrashDumps));
     root.Set("autoCheckUpdates", json::Value(settings.autoCheckUpdates));
     root.Set("lastUpdateCheckUnix",

@@ -495,11 +495,20 @@ void TranscodeService::RunJob(std::uint64_t id) {
               {{"output", WideToUtf8(output.filename().wstring())},
                {"encoder", ToString(encoder)}});
 
+    // A healthy ffmpeg emits a progress block roughly twice a second. If the
+    // pipe goes quiet for this long the encoder is wedged (a hung AAC coder
+    // once spun for hours), so terminate it and report a failure instead of
+    // waiting forever.
+    constexpr std::uint64_t kProgressStallMs = 3u * 60u * 1000u;
+    std::atomic<bool> stalled{false};
+    std::atomic<std::uint64_t> lastActivity{GetTickCount64()};
+
     StreamOptions stream;
     stream.cancel = &cancelCurrent_;
-    stream.onStdoutLine = [this, id](const std::string& line) {
+    stream.onStdoutLine = [this, id, &lastActivity](const std::string& line) {
         const ProgressSample sample = ParseProgressLine(line);
         if (!sample.valid) return;
+        lastActivity.store(GetTickCount64(), std::memory_order_relaxed);
         std::lock_guard<std::mutex> lock(mutex_);
         Job* job = FindLocked(id);
         if (job == nullptr) return;
@@ -519,7 +528,25 @@ void TranscodeService::RunJob(std::uint64_t id) {
             media.height, media.frameRate, attemptEncoder);
         stderrTail.clear();
         timedOut = false;
-        return RunChildStream(ffmpeg, arguments, stream, stderrTail, timedOut);
+        stalled.store(false, std::memory_order_relaxed);
+        lastActivity.store(GetTickCount64(), std::memory_order_relaxed);
+        StreamOptions attemptStream = stream;
+        attemptStream.stallCancel = &stalled;
+        std::atomic<bool> attemptDone{false};
+        std::thread watchdog([&lastActivity, &stalled, &attemptDone] {
+            while (!attemptDone.load(std::memory_order_relaxed)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                if (GetTickCount64() - lastActivity.load(std::memory_order_relaxed) >=
+                    kProgressStallMs) {
+                    stalled.store(true, std::memory_order_relaxed);
+                    return;
+                }
+            }
+        });
+        auto result = RunChildStream(ffmpeg, arguments, attemptStream, stderrTail, timedOut);
+        attemptDone.store(true, std::memory_order_relaxed);
+        watchdog.join();
+        return result;
     };
 
     auto exit = runAttempt(encoder);
@@ -528,6 +555,7 @@ void TranscodeService::RunJob(std::uint64_t id) {
     // limits, driver hiccups). Fall back to x264 and keep hardware off for
     // the rest of the session.
     if (encoder != VideoEncoder::X264 && !stop_ && !cancelCurrent_.load() &&
+        !stalled.load(std::memory_order_relaxed) &&
         (!exit || exit.Value() != 0 || timedOut)) {
         std::error_code ec;
         std::filesystem::remove(partial, ec);
@@ -556,6 +584,20 @@ void TranscodeService::RunJob(std::uint64_t id) {
         std::filesystem::remove(partial, ec);
         std::lock_guard<std::mutex> lock(mutex_);
         if (Job* job = FindLocked(id)) job->state = JobState::Queued;
+        return;
+    }
+    if (stalled.load(std::memory_order_relaxed)) {
+        std::error_code ec;
+        std::filesystem::remove(partial, ec);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (Job* job = FindLocked(id)) {
+                job->state = JobState::Failed;
+                job->error = L"The encoder stopped making progress and was terminated.";
+            }
+        }
+        log::Warning("Transcode", "JOB_STALLED", L"", input.filename().wstring(),
+                     {{"stalledMs", std::to_string(kProgressStallMs)}});
         return;
     }
     if (!exit) {

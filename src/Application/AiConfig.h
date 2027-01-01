@@ -8,6 +8,7 @@
 // rules are unit-tested directly.
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,12 @@ std::string ModelsUrl(const std::string& endpoint);
 std::string ChatCompletionsUrl(const std::string& endpoint);
 std::string TranscriptionsUrl(const std::string& endpoint);
 std::string SpeechUrl(const std::string& endpoint);
+
+// Alibaba DashScope (百炼) compatible-mode has no OpenAI /audio/* endpoints:
+// qwen3-tts-flash and qwen-audio-asr-flash live on the native
+// /api/v1/services/aigc/multimodal-generation/generation API instead.
+bool IsDashScopeEndpoint(const std::string& endpoint);
+std::string DashScopeNativeUrl(const std::string& endpoint);
 
 struct ModelValidation {
     bool valid = false;
@@ -88,6 +95,36 @@ EndpointConfig EndpointConfigFromSettings(const Settings& settings);
 // Translation target code (Edge scheme: en, zh-Hans, ja, ...) to the language
 // name used in the LLM translation prompt.
 const char* LanguageNameForCode(const std::string& code);
+
+// Chat model options shared by meeting summary and caption translation.
+//
+// Context window presets offered in Settings > AI (tokens). The value sizes
+// long-transcript summarization: a transcript that fits the budget is sent in
+// one request, otherwise it is split into map-reduce chunks.
+constexpr int kDefaultContextWindowTokens = 128000;
+const std::vector<int>& ContextWindowChoices();
+int NormalizeContextWindow(int tokens);
+// 1000000 -> "1M", 128000 -> "128K", 32768 -> "32768".
+std::string ContextWindowLabel(int tokens);
+
+// Conservative UTF-8 prompt size estimate: one token per non-ASCII character
+// and one token per four ASCII characters. Used to keep requests inside the
+// configured context window without shipping a tokenizer.
+std::size_t EstimateTokensUtf8(const std::string& utf8);
+std::size_t SummaryInputBudgetTokens(int contextWindowTokens, int maxOutputTokens);
+// Splits a transcript into chunks that each fit within maxTokens (estimated),
+// preferring line boundaries and never splitting a UTF-8 sequence.
+std::vector<std::string> SplitTranscriptByTokens(const std::string& transcript,
+                                                 std::size_t maxTokens);
+
+// OpenAI-compatible /chat/completions request body. `disableThinking` adds
+// DashScope's "enable_thinking": false; callers only set it for endpoints that
+// document the flag (sending unknown fields to strict providers returns 400).
+std::string BuildChatRequestJson(const std::string& model,
+                                 const std::string& systemPrompt,
+                                 const std::string& userPrompt,
+                                 double temperature, int maxTokens,
+                                 bool disableThinking);
 
 // UTF-8 prompt builders (messages are sent to ChatCompletion).
 void BuildTranslationPrompts(const std::wstring& text, const std::string& targetCode,

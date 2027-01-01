@@ -94,6 +94,13 @@ struct Settings {
     std::string aiSpeechToTextModel;
     std::string aiTtsSource = "local";          // "local" | "cloud"
     std::string aiTtsModel;
+    // Chat models (meeting summary / caption translation): context window in
+    // tokens sizes long-transcript summarization, and thinking controls
+    // whether reasoning models may spend output tokens on hidden reasoning.
+    // Off by default: reasoning can exhaust a small output budget and leave
+    // the visible answer empty.
+    int aiContextWindow = 128000;
+    bool aiAllowThinking = false;
     // UI language: "system" follows the Windows display language; "zh-CN" and
     // "en-US" are explicit overrides. Unknown values fall back to "system".
     std::string uiLanguage = "system";

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <initializer_list>
 
+#include <Infrastructure/Json.h>
 #include <Infrastructure/Strings.h>
 
 namespace vsr::ai {
@@ -133,6 +134,30 @@ std::string SpeechUrl(const std::string& endpoint) {
     const std::string base = NormalizeEndpoint(endpoint);
     if (base.empty()) return {};
     return base + "/audio/speech";
+}
+
+bool IsDashScopeEndpoint(const std::string& endpoint) {
+    const std::string normalized = ToLowerAscii(NormalizeEndpoint(endpoint));
+    const std::size_t scheme = normalized.find("://");
+    if (scheme == std::string::npos) return false;
+    const std::size_t start = scheme + 3;
+    const std::size_t slash = normalized.find('/', start);
+    const std::string host =
+        normalized.substr(start, slash == std::string::npos ? std::string::npos
+                                                            : slash - start);
+    if (host.find("maas.aliyuncs.com") != std::string::npos) return true;
+    return host.find("dashscope") != std::string::npos &&
+           host.find("aliyuncs.com") != std::string::npos;
+}
+
+std::string DashScopeNativeUrl(const std::string& endpoint) {
+    const std::string normalized = NormalizeEndpoint(endpoint);
+    const std::size_t scheme = normalized.find("://");
+    if (scheme == std::string::npos) return {};
+    const std::size_t slash = normalized.find('/', scheme + 3);
+    const std::string origin =
+        slash == std::string::npos ? normalized : normalized.substr(0, slash);
+    return origin + "/api/v1/services/aigc/multimodal-generation/generation";
 }
 
 bool LooksLikeTranscriptionModel(const std::string& model) {
@@ -342,6 +367,126 @@ void BuildSummaryPartPrompts(const std::string& transcriptUtf8,
         SummaryLanguageName(language) + " output, no extra commentary.";
     userPrompt = "Transcript part " + std::to_string(partIndex) + " of " +
                  std::to_string(partCount) + ":\n" + transcriptUtf8;
+}
+
+const std::vector<int>& ContextWindowChoices() {
+    static const std::vector<int> kChoices = {16000,   32000,  64000,  128000,
+                                              256000,  512000, 1000000};
+    return kChoices;
+}
+
+int NormalizeContextWindow(int tokens) {
+    if (tokens < 4096 || tokens > 8000000) return kDefaultContextWindowTokens;
+    return tokens;
+}
+
+std::string ContextWindowLabel(int tokens) {
+    if (tokens >= 1000000 && tokens % 1000000 == 0) {
+        return std::to_string(tokens / 1000000) + "M";
+    }
+    if (tokens >= 1000 && tokens % 1000 == 0) {
+        return std::to_string(tokens / 1000) + "K";
+    }
+    return std::to_string(tokens);
+}
+
+std::size_t EstimateTokensUtf8(const std::string& utf8) {
+    // Work in quarter-token units: an ASCII byte is 1 unit (4 chars/token), a
+    // non-ASCII character (one lead byte plus its continuation bytes) is 4
+    // units (1 token/char). Rounding up at the end keeps the estimate
+    // conservative, so prompts stay below the real token count.
+    std::size_t units = 0;
+    for (const unsigned char c : utf8) {
+        if (c < 0x80) {
+            ++units;
+        } else if ((c & 0xC0) != 0x80) {
+            units += 4;
+        }
+    }
+    return (units + 3) / 4;
+}
+
+std::size_t SummaryInputBudgetTokens(int contextWindowTokens, int maxOutputTokens) {
+    const int context = NormalizeContextWindow(contextWindowTokens);
+    const int output = std::max(0, maxOutputTokens);
+    constexpr int kPromptReserve = 1024;
+    const int budget = context - output - kPromptReserve;
+    return static_cast<std::size_t>(std::max(budget, 1024));
+}
+
+std::vector<std::string> SplitTranscriptByTokens(const std::string& transcript,
+                                                 std::size_t maxTokens) {
+    std::vector<std::string> chunks;
+    if (transcript.empty()) return chunks;
+    if (maxTokens == 0) maxTokens = 1;
+    const std::size_t budgetUnits = maxTokens * 4;
+    const std::size_t size = transcript.size();
+    std::size_t pos = 0;
+    while (pos < size) {
+        std::size_t end = pos;
+        std::size_t units = 0;
+        std::size_t lastNewline = std::string::npos;
+        while (end < size) {
+            const unsigned char c = static_cast<unsigned char>(transcript[end]);
+            std::size_t charUnits = 1;
+            std::size_t charBytes = 1;
+            if (c >= 0x80) {
+                charUnits = 4;
+                if ((c & 0xE0) == 0xC0) {
+                    charBytes = 2;
+                } else if ((c & 0xF0) == 0xE0) {
+                    charBytes = 3;
+                } else if ((c & 0xF8) == 0xF0) {
+                    charBytes = 4;
+                } else {
+                    // Continuation byte without a lead (malformed input): skip it.
+                    ++end;
+                    continue;
+                }
+                if (end + charBytes > size) charBytes = size - end;
+            }
+            if (end > pos && units + charUnits > budgetUnits) break;
+            units += charUnits;
+            end += charBytes;
+            if (c == '\n') lastNewline = end;
+        }
+        if (end < size && lastNewline != std::string::npos &&
+            lastNewline > pos + (end - pos) / 2) {
+            end = lastNewline;
+        }
+        if (end == pos) {
+            // Never stall on a malformed byte: consume one byte.
+            end = pos + 1;
+        }
+        chunks.push_back(transcript.substr(pos, end - pos));
+        pos = end;
+    }
+    return chunks;
+}
+
+std::string BuildChatRequestJson(const std::string& model,
+                                 const std::string& systemPrompt,
+                                 const std::string& userPrompt, double temperature,
+                                 int maxTokens, bool disableThinking) {
+    json::Value messages{json::Array{}};
+    {
+        json::Value system{json::Object{}};
+        system.Set("role", json::Value("system"));
+        system.Set("content", json::Value(systemPrompt));
+        messages.Add(system);
+        json::Value user{json::Object{}};
+        user.Set("role", json::Value("user"));
+        user.Set("content", json::Value(userPrompt));
+        messages.Add(user);
+    }
+    json::Value request{json::Object{}};
+    request.Set("model", json::Value(model));
+    request.Set("messages", messages);
+    request.Set("temperature", json::Value(temperature));
+    request.Set("stream", json::Value(false));
+    if (maxTokens > 0) request.Set("max_tokens", json::Value(maxTokens));
+    if (disableThinking) request.Set("enable_thinking", json::Value(false));
+    return request.Serialize();
 }
 
 void BuildSummaryFinalPrompts(const std::string& notesUtf8, const std::string& language,
